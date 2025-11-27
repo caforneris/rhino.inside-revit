@@ -19,6 +19,9 @@ namespace RhinoInside.Revit.AddIn
       if (controlledApplication.ActiveAddInId.GetGUID() != AddInId)
         return Result.Failed;
 
+      // Check for conflicting ProgramData installation
+      CheckForProgramDataInstallation(controlledApplication.ControlledApplication.VersionNumber);
+
       var assembly = Assembly.GetExecutingAssembly();
       var directory = Path.GetDirectoryName(assembly.Location);
 
@@ -145,6 +148,55 @@ namespace RhinoInside.Revit.AddIn
       }
 
       return null;
+    }
+
+    /// <summary>
+    /// Checks if there is a Rhino.Inside installation in ProgramData and warns the user.
+    /// </summary>
+    private static void CheckForProgramDataInstallation(string versionNumber)
+    {
+      try
+      {
+        var programDataPath = Path.Combine(
+          Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+          "Autodesk", "Revit", "Addins", versionNumber, "RhinoInside.Revit"
+        );
+
+        if (Directory.Exists(programDataPath))
+        {
+          var programDataAddin = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "Autodesk", "Revit", "Addins", versionNumber, "RhinoInside.Revit.addin"
+          );
+
+          // Only warn if the .addin manifest also exists (indicating active installation)
+          if (File.Exists(programDataAddin))
+          {
+            using
+            (
+              var taskDialog = new TaskDialog("Rhino.Inside Installation Conflict")
+              {
+                Id = $"{MethodBase.GetCurrentMethod().DeclaringType}.{MethodBase.GetCurrentMethod().Name}",
+                MainIcon = TaskDialogIcon.TaskDialogIconWarning,
+                AllowCancellation = true,
+                MainInstruction = "ProgramData installation detected",
+                MainContent = $"A Rhino.Inside Revit installation was found in ProgramData:\n\n{programDataPath}\n\n" +
+                              "This version uses AppData for installation. The ProgramData installation may cause conflicts.\n\n" +
+                              "Please remove the ProgramData installation to avoid issues.",
+                FooterText = "You can remove it by deleting the folder above and the .addin file.",
+                CommonButtons = TaskDialogCommonButtons.Ok
+              }
+            )
+            {
+              taskDialog.Show();
+            }
+          }
+        }
+      }
+      catch
+      {
+        // Silently ignore any errors during detection
+      }
     }
   }
 }

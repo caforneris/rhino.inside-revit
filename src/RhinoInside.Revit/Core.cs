@@ -246,12 +246,41 @@ namespace RhinoInside.Revit
         }
       }
 
-      // Check if we have 'opennurbs_private.manifest' file on Revit folder.
+      // DISABLED FOR APPDATA DEPLOYMENT - the activation context approach causes coreclr crashes
+      // when the manifest is not in the same folder as the DLLs. We need a different approach.
+      // TODO: Find alternative solution for opennurbs isolation with AppData deployment
+#if false
+      // Isolate opennurbs.dll by loading it within an activation context.
+      // We must enable reporting BEFORE loading so the DLL notification callback
+      // can disable it, signaling that we loaded opennurbs.dll (not something else).
       if (status == Status.Available)
       {
-        if (Status.Available != (status = NativeLoader.IsolateOpenNurbs(app.MainWindowHandle) ? Status.Available : Status.Unavailable))
+        // Check if opennurbs.dll is already loaded BEFORE we do anything
+        var alreadyLoaded = Microsoft.Win32.SafeHandles.LibraryHandle.GetLoadedModule("opennurbs.dll");
+        app.Services.WriteJournalComment($"[RIR-DEBUG] opennurbs.dll already loaded BEFORE isolation: {alreadyLoaded != Microsoft.Win32.SafeHandles.LibraryHandle.Zero}", timeStamp: true);
+        if (alreadyLoaded != Microsoft.Win32.SafeHandles.LibraryHandle.Zero)
+        {
+          var version = System.Diagnostics.FileVersionInfo.GetVersionInfo(alreadyLoaded.ModuleFileName);
+          app.Services.WriteJournalComment($"[RIR-DEBUG] Pre-loaded opennurbs.dll path: {alreadyLoaded.ModuleFileName}", timeStamp: true);
+          app.Services.WriteJournalComment($"[RIR-DEBUG] Pre-loaded opennurbs.dll version: {version.FileVersion}", timeStamp: true);
+        }
+
+        app.Services.WriteJournalComment($"[RIR-DEBUG] Calling SetReportOnLoad(opennurbs.dll, true)", timeStamp: true);
+        NativeLoader.SetReportOnLoad("opennurbs.dll", enable: true);
+
+        app.Services.WriteJournalComment($"[RIR-DEBUG] Calling IsolateOpenNurbs...", timeStamp: true);
+        var isolateResult = NativeLoader.IsolateOpenNurbs(app.MainWindowHandle);
+        app.Services.WriteJournalComment($"[RIR-DEBUG] IsolateOpenNurbs returned: {isolateResult}", timeStamp: true);
+
+        // Check if the callback disabled reporting (meaning it saw our load)
+        var reportStillEnabled = NativeLoader.GetReportOnLoad("opennurbs.dll");
+        app.Services.WriteJournalComment($"[RIR-DEBUG] GetReportOnLoad after isolation: {reportStillEnabled}", timeStamp: true);
+
+        if (Status.Available != (status = isolateResult ? Status.Available : Status.Unavailable))
           return ARUI.Result.Failed;
       }
+#endif
+      app.Services.WriteJournalComment($"[RIR-DEBUG] opennurbs isolation DISABLED for AppData deployment", timeStamp: true);
 
       return ARUI.Result.Succeeded;
     }

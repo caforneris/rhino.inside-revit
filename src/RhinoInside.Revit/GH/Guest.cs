@@ -372,15 +372,8 @@ namespace RhinoInside.Revit.GH
     {
       var defaultAssemblyFolder = new DirectoryInfo(Path.Combine(Folders.DefaultAssemblyFolder, ".")).FullName;
 
-      var commonAssemblyFolder = Folders.DefaultAssemblyFolder;
-      if (defaultAssemblyFolder.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)))
-        commonAssemblyFolder = defaultAssemblyFolder.Replace(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
-
       DirectoryInfo[] DefaultAssemblyFolders =
       {
-        // %ProgramData%\Grasshopper\Libraries-Inside-Revit-20XX
-        new DirectoryInfo($"{commonAssemblyFolder}-{Rhinoceros.SchemeName}"),
-
         // %APPDATA%\Grasshopper\Libraries-Inside-Revit-20XX
         new DirectoryInfo($"{defaultAssemblyFolder}-{Rhinoceros.SchemeName}"),
       };

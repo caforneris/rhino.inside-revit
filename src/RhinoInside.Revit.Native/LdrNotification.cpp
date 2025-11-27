@@ -234,8 +234,7 @@ BOOL STDAPICALLTYPE LdrGetReportOnLoad(LPCWSTR pModuleName)
   if (pModuleName == nullptr)
     return false;
 
-  LdrDllTracker::Instance.ReportOnLoad(pModuleName);
-  return true;
+  return LdrDllTracker::Instance.ReportOnLoad(pModuleName);
 }
 
 RIR_EXPORT
@@ -299,40 +298,76 @@ BOOL STDAPICALLTYPE LdrIsolateOpenNurbs(HWND hHostWnd)
   if (IsWindowsServer())
     return TRUE;
 
-  TCHAR ManifestFileName[MAX_PATH] {};
-  const DWORD ModuleFileNameLength = SearchPath(nullptr, L"opennurbs.dll", nullptr, (DWORD)std::size(ManifestFileName), ManifestFileName, nullptr);
-  if (ModuleFileNameLength && ModuleFileNameLength < std::size(ManifestFileName))
+  // Find where opennurbs.dll is located (Revit's folder)
+  TCHAR OpenNurbsPath[MAX_PATH] {};
+  const DWORD OpenNurbsPathLength = SearchPath(nullptr, L"opennurbs.dll", nullptr, (DWORD)std::size(OpenNurbsPath), OpenNurbsPath, nullptr);
+  if (!OpenNurbsPathLength || OpenNurbsPathLength >= std::size(OpenNurbsPath))
+    return FALSE;
+
+  // Get the directory containing opennurbs.dll (Revit's folder)
+  TCHAR AssemblyDir[MAX_PATH] {};
+  _tcscpy_s(AssemblyDir, OpenNurbsPath);
+  if (LPTSTR LastSlash = std::max(_tcsrchr(AssemblyDir, '/'), _tcsrchr(AssemblyDir, '\\')))
+    *LastSlash = _T('\0');
+
+  // Look for the manifest in the same folder as this native DLL (AppData location)
+  TCHAR SourceManifest[MAX_PATH] {};
+  const DWORD ModuleFileNameLength = GetModuleFileName(hInstance, SourceManifest, (DWORD)std::size(SourceManifest));
+  if (!ModuleFileNameLength || ModuleFileNameLength >= std::size(SourceManifest))
+    return FALSE;
+
+  if (LPTSTR FileName = std::max(_tcsrchr(SourceManifest, '/'), _tcsrchr(SourceManifest, '\\')))
   {
-    if (LPTSTR FileName = std::max(_tcsrchr(ManifestFileName, '/'), _tcsrchr(ManifestFileName, '\\')))
+    auto size = SourceManifest + std::size(SourceManifest) - FileName - 1;
+    _tcscpy_s(++FileName, size, _T("opennurbs_private.manifest"));
+  }
+  else
+    return FALSE;
+
+  // Check if manifest exists in the AppData location
+  if (GetFileAttributes(SourceManifest) == INVALID_FILE_ATTRIBUTES)
+    return FALSE;
+
+  if (hHostWnd == HWND_DESKTOP)
+    hHostWnd = GetActiveWindow();
+
+  // Copy manifest to temp folder so activation context works correctly
+  TCHAR TempPath[MAX_PATH] {};
+  if (!GetTempPath((DWORD)std::size(TempPath), TempPath))
+    return FALSE;
+
+  TCHAR TempManifest[MAX_PATH] {};
+  _tcscpy_s(TempManifest, TempPath);
+  _tcscat_s(TempManifest, _T("opennurbs_private.manifest"));
+
+  if (!CopyFile(SourceManifest, TempManifest, FALSE))
+    return FALSE;
+
+  // Create activation context with manifest in temp folder, assembly dir pointing to Revit's folder
+  ACTCTX ActCtx {sizeof(ActCtx)};
+  ActCtx.dwFlags = ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID;
+  ActCtx.lpSource = TempManifest;
+  ActCtx.lpAssemblyDirectory = AssemblyDir;
+
+  auto hActCtx = CreateActCtx(&ActCtx);
+  if (hActCtx != INVALID_HANDLE_VALUE)
+  {
+    ULONG_PTR Cookie {};
+    if (ActivateActCtx(hActCtx, &Cookie))
     {
-      auto size = ManifestFileName + std::size(ManifestFileName) - FileName - 1;
-      _tcscpy_s(++FileName, size, _T("opennurbs_private.manifest"));
-
-      if (hHostWnd == HWND_DESKTOP)
-        hHostWnd = GetActiveWindow();
-
-      if (!EnsureOpenNurbsPrivateManifest(hHostWnd, ManifestFileName))
-        return FALSE;
-
-      ACTCTX ActCtx {sizeof(ActCtx)};
-      ActCtx.lpSource = ManifestFileName;
-
-      auto hActCtx = CreateActCtx(&ActCtx);
-      if (hActCtx != INVALID_HANDLE_VALUE)
-      {
-        ULONG_PTR Cookie {};
-        if (ActivateActCtx(hActCtx, &Cookie))
-        {
-          LoadLibrary(_T("opennurbs"));
-          LoadLibrary(_T("atf_rhino_producer"));
-          DeactivateActCtx(0, Cookie);
-        }
-
-        ReleaseActCtx(hActCtx);
-        return TRUE;
-      }
+      LoadLibrary(_T("opennurbs"));
+      LoadLibrary(_T("atf_rhino_producer"));
+      DeactivateActCtx(0, Cookie);
     }
+
+    ReleaseActCtx(hActCtx);
+
+    // Clean up temp manifest
+    DeleteFile(TempManifest);
+    return TRUE;
   }
 
+  // Clean up temp manifest on failure
+  DeleteFile(TempManifest);
   return FALSE;
 }

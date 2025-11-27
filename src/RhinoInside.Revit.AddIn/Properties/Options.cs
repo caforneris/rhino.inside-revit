@@ -177,16 +177,13 @@ namespace RhinoInside.Revit.AddIn.Properties
     [XmlElement]
     public AddInCustomOptions CustomOptions = new AddInCustomOptions();
 
-    // settings set by admin are readonly
-    public static bool IsReadOnly =>
-      // Push instance to initialize
-      Current != null && usingAdminOptions;
+    // AppData-only mode: options are never read-only
+    public static bool IsReadOnly => false;
 
     // de/serializer
     private static readonly XmlSerializer _xml = new XmlSerializer(typeof(AddInOptions), new Type[] { typeof(AddInCustomOptions) });
 
     // Singleton
-    private static bool usingAdminOptions = false;
     private static AddInOptions _sessionInstance = null;  // reflects changes at load time
     private static AddInOptions _currentInstance = null;  // reflects latest changes
     private static readonly object padlock = new object();
@@ -216,19 +213,13 @@ namespace RhinoInside.Revit.AddIn.Properties
         {
           if (_currentInstance is null)
           {
-            // look for admin options file, then user, otherwise null
-            // settings set by admin are readonly
-            usingAdminOptions = File.Exists(AdminOptionsFilePath);
-            string targetOptionFile =
-              usingAdminOptions ? AdminOptionsFilePath :
-                File.Exists(UserOptionsFilePath) ? UserOptionsFilePath : null;
-
-            if (targetOptionFile != null)
+            // look for user options file
+            if (File.Exists(UserOptionsFilePath))
             {
               try
               {
                 // read settings
-                using (var optsFile = File.OpenRead(targetOptionFile))
+                using (var optsFile = File.OpenRead(UserOptionsFilePath))
                   _currentInstance = (AddInOptions) _xml.Deserialize(optsFile);
               }
               catch (Exception)
@@ -249,25 +240,16 @@ namespace RhinoInside.Revit.AddIn.Properties
 
     // Data store information
     private static string DataDirectoryPath => Path.Combine(Core.Company, Core.Product, Core.Platform, $"{Core.Version.Major}.0");
-    private static string AdminDataDirectory => Path.Combine
-    (
-      Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-      DataDirectoryPath
-    );
     private static string UserDataDirectory => Path.Combine
     (
       Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
       DataDirectoryPath
     );
     private static string OptionsFileName = "Options.xml";
-    private static string AdminOptionsFilePath => Path.Combine(AdminDataDirectory, OptionsFileName);
     private static string UserOptionsFilePath => Path.Combine(UserDataDirectory, OptionsFileName);
 
     public static void Save()
     {
-      if (usingAdminOptions)
-        return;
-
       // ensure directory exists
       // clear previous contents, or create empty file
       Directory.CreateDirectory(UserDataDirectory);

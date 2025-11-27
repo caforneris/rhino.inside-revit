@@ -119,8 +119,6 @@ namespace RhinoInside.Revit.Settings
       {
         // %APPDATA%\Autodesk\Revit\Addins\20XX
         new DirectoryInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Autodesk", "Revit", "Addins", versionNumber)),
-        // %ProgramData%\Autodesk\Revit\Addins\20XX
-        new DirectoryInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Autodesk", "Revit", "Addins", versionNumber)),
       };
 
       var manifestsDictionary = new Dictionary<string, string>();

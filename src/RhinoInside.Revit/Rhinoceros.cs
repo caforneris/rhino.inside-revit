@@ -65,6 +65,14 @@ namespace RhinoInside.Revit
       // Load RhinoCore
       try
       {
+        // Debug logging for RhinoCore initialization
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] InitRhinoCommon starting", timeStamp: true);
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] Distribution.Path: {Core.Distribution.Path}", timeStamp: true);
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] Distribution.InstallPath: {Core.Distribution.InstallPath}", timeStamp: true);
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] RhinoCommon Assembly: {assembly?.FullName}", timeStamp: true);
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] RhinoCommon Location: {assembly?.Location}", timeStamp: true);
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] Eto.Forms.Application.Instance: {Eto.Forms.Application.Instance != null}", timeStamp: true);
+
         EventHandler<Rhino.Runtime.LicenseStateChangedEventArgs> LicenseStateChanged = default;
         RhinoApp.LicenseStateChanged += LicenseStateChanged = (sender, arg) =>
         {
@@ -96,14 +104,30 @@ namespace RhinoInside.Revit
         args.Add("/netfx");
 #endif
         args.Add("/nosplash");
-        //args.Add("/safemode");
         //args.Add("/notemplate");
 
         var hostWnd = Core.KeepUIOnTop ? hostMainWindow.Handle : IntPtr.Zero;
+
+        // Log all arguments and host window before RhinoCore creation
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] RhinoCore args: {string.Join(" ", args)}", timeStamp: true);
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] KeepUIOnTop: {Core.KeepUIOnTop}, hostWnd: {hostWnd}", timeStamp: true);
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] Creating RhinoCore...", timeStamp: true);
+
         core = new RhinoCore(args.ToArray(), WindowStyle.Hidden, hostWnd);
+
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] RhinoCore created successfully", timeStamp: true);
       }
       catch (Exception e)
       {
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] RhinoCore creation FAILED with exception", timeStamp: true);
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] Exception Type: {e.GetType().FullName}", timeStamp: true);
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] Exception Message: {e.Message}", timeStamp: true);
+        Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] Exception StackTrace: {e.StackTrace}", timeStamp: true);
+        if (e.InnerException != null)
+        {
+          Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] Inner Exception: {e.InnerException.GetType().FullName}: {e.InnerException.Message}", timeStamp: true);
+        }
+
         ErrorReport.TraceException(e, Core.Host);
 
         if (Core.CurrentStatus > Core.Status.Unavailable)

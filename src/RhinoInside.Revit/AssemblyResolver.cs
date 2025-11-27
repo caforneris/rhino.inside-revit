@@ -391,8 +391,10 @@ namespace RhinoInside.Revit
         {
           if (value)
           {
-            // Report if opennurbs.dll is loaded
-            NativeLoader.SetReportOnLoad("opennurbs.dll", enable: true);
+            // Only enable opennurbs monitoring if opennurbs.dll hasn't been loaded yet.
+            // If isolation already loaded it successfully, we don't need to monitor.
+            if (LibraryHandle.GetLoadedModule("opennurbs.dll") == LibraryHandle.Zero)
+              NativeLoader.SetReportOnLoad("opennurbs.dll", enable: true);
 
             AppDomain.CurrentDomain.AssemblyLoad += AssemblyLoaded;
             {
