@@ -376,3 +376,6 @@ src/RhinoInside.Revit.Docs/Help/
 # ignore local jekyl bundle and vendor files
 docs/.bundle
 docs/vendor
+
+.claude
+nul

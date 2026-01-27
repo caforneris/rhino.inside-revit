@@ -957,6 +957,24 @@ namespace RhinoInside.Revit
 
     internal static class NativeLoader
     {
+      const string NativeDll = "RhinoInside.Revit.Native.dll";
+
+      static NativeLoader()
+      {
+        // Set up native library resolver to find the native DLL in the same directory as this assembly
+        NativeLibrary.SetDllImportResolver(typeof(NativeLoader).Assembly, (libraryName, assembly, searchPath) =>
+        {
+          if (libraryName == NativeDll)
+          {
+            var assemblyDir = Path.GetDirectoryName(assembly.Location);
+            var nativePath = Path.Combine(assemblyDir, NativeDll);
+            if (File.Exists(nativePath) && NativeLibrary.TryLoad(nativePath, out var handle))
+              return handle;
+          }
+          return IntPtr.Zero;
+        });
+      }
+
       internal static string GetStackTraceFilePath() => Marshal.PtrToStringUni(SafeNativeMethods.LdrGetStackTraceFilePath());
       internal static void SetStackTraceFilePath(string reportFilePath) => SafeNativeMethods.LdrSetStackTraceFilePath(reportFilePath);
       internal static bool GetReportOnLoad(string moduleName) => SafeNativeMethods.LdrGetReportOnLoad(moduleName);
