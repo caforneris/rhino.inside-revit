@@ -1,0 +1,176 @@
+<#
+.SYNOPSIS
+    Builds the Carver ApplicationPlugins bundle for Rhino.Inside.Revit,
+    containing every supported Revit version in a single bundle.
+
+.DESCRIPTION
+    Upstream Rhino.Inside.Revit ships a per-Revit-version WiX MSI
+    (src/RhinoInside.Revit.Setup). Carver instead deploys an Autodesk
+    ApplicationPlugins bundle to %APPDATA%\Autodesk\ApplicationPlugins.
+
+    A single build of RhinoInside.Revit.dll only ever accepts ONE Revit major
+    version -- see carver/BUNDLE.md for the full explanation. The payload must
+    therefore be nested per Revit version, and PackageContents.xml declares one
+    <Components> block per version so Revit selects the matching folder:
+
+        <bundle>/
+          PackageContents.xml
+          Contents/2025/{RhinoInside.Revit.addin, Loader.dll, R8/...}
+          Contents/2026/{RhinoInside.Revit.addin, Loader.dll, R8/...}
+
+    Do NOT flatten this back to a single Contents/R8 folder. Doing so silently
+    breaks every Revit version except the one the payload was compiled for.
+
+.PARAMETER RevitVersions
+    Revit versions to include. Each must have matching build configurations
+    (Release-<version>-R8 for the managed projects, Release-<version> for the
+    Loader).
+
+.PARAMETER RhinoVersion
+    Rhino major version the payload targets. Selects the R<n> subfolder name
+    and the -R8 build configuration suffix.
+
+.PARAMETER OutputPath
+    Directory to write the .bundle into. Defaults to carver/artifacts under the
+    repository root.
+
+.PARAMETER SkipBuild
+    Assemble the bundle from existing bin/ output without invoking a build.
+
+.EXAMPLE
+    ./Build-CarverBundle.ps1
+    Builds Revit 2025 + 2026 and writes carver/artifacts/rhinoinside-revit.bundle
+
+.EXAMPLE
+    ./Build-CarverBundle.ps1 -RevitVersions 2025,2026,2027 -SkipBuild
+#>
+[CmdletBinding()]
+param(
+    [string[]] $RevitVersions = @('2025', '2026'),
+    [string]   $RhinoVersion  = '8',
+    [string]   $OutputPath,
+    [switch]   $SkipBuild
+)
+
+$ErrorActionPreference = 'Stop'
+
+$RepoRoot   = Split-Path -Parent $PSScriptRoot
+$SrcRoot    = Join-Path $RepoRoot 'src'
+$Solution   = Join-Path $SrcRoot  'RhinoInside.Revit.sln'
+$RhinoDir   = "R$RhinoVersion"
+
+if (-not $OutputPath) { $OutputPath = Join-Path $PSScriptRoot 'artifacts' }
+$BundleRoot = Join-Path $OutputPath 'rhinoinside-revit.bundle'
+
+# Both Revit 2025 and 2026 target net8.0-windows (see src/RevitAPI.targets).
+# If a future Revit bumps the TFM, this must become per-version.
+$TargetFramework = 'net8.0-windows'
+
+# Native is C++ and is neither Revit- nor Rhino-version specific, so it is
+# built once and shared by every version folder.
+$NativeDll = Join-Path $SrcRoot "RhinoInside.Revit.Native\bin\x64\Release\RhinoInside.Revit.Native.dll"
+$Manifest  = Join-Path $SrcRoot 'RhinoInside.Revit.Setup\opennurbs_private.manifest'
+$AddinFile = Join-Path $SrcRoot 'RhinoInside.Revit.Loader\Properties\RhinoInside.Revit.addin'
+
+function Get-OutDir {
+    param([string] $Project, [string] $Configuration)
+    Join-Path $SrcRoot "$Project\bin\$Configuration\$TargetFramework"
+}
+
+function Copy-Required {
+    param([string] $Source, [string] $Destination)
+    if (-not (Test-Path $Source)) {
+        throw "Required build output missing: $Source`nBuild it first, or drop -SkipBuild."
+    }
+    Copy-Item -Path $Source -Destination $Destination -Force
+}
+
+# ---------------------------------------------------------------- build ----
+if (-not $SkipBuild) {
+    foreach ($revit in $RevitVersions) {
+        Write-Host "Building Revit $revit ..." -ForegroundColor Cyan
+
+        # Managed payload projects use the -R8 configuration suffix; the Loader
+        # does not (see each .csproj <Configurations>).
+        & dotnet build $Solution -c "Release-$revit-$RhinoDir" -v minimal
+        if ($LASTEXITCODE -ne 0) { throw "Build failed for Release-$revit-$RhinoDir" }
+
+        & dotnet build (Join-Path $SrcRoot 'RhinoInside.Revit.Loader\RhinoInside.Revit.Loader.csproj') `
+            -c "Release-$revit" -v minimal
+        if ($LASTEXITCODE -ne 0) { throw "Build failed for Loader Release-$revit" }
+    }
+}
+
+# ------------------------------------------------------------- assemble ----
+if (Test-Path $BundleRoot) { Remove-Item $BundleRoot -Recurse -Force }
+New-Item -ItemType Directory -Path $BundleRoot -Force | Out-Null
+
+foreach ($revit in $RevitVersions) {
+    Write-Host "Assembling Contents/$revit ..." -ForegroundColor Cyan
+
+    $versionDir = Join-Path $BundleRoot "Contents\$revit"
+    $payloadDir = Join-Path $versionDir $RhinoDir
+    New-Item -ItemType Directory -Path $payloadDir -Force | Out-Null
+
+    $addInOut  = Get-OutDir 'RhinoInside.Revit.AddIn'  "Release-$revit-$RhinoDir"
+    $ghOut     = Get-OutDir 'RhinoInside.Revit.GH'     "Release-$revit-$RhinoDir"
+    $loaderOut = Get-OutDir 'RhinoInside.Revit.Loader' "Release-$revit"
+
+    # Stage 1: the Loader sits beside the R<n> folder and probes it at runtime
+    # (RhinoInside.Revit.AddIn/Loader.cs -- Path.Combine(directory, "R{n}", ...)),
+    # which is precisely why per-version nesting works with no code change.
+    Copy-Required (Join-Path $loaderOut 'RhinoInside.Revit.Loader.dll') $versionDir
+
+    # The repo template targets the MSI layout, where the Loader lives in a
+    # RhinoInside.Revit subfolder. In the bundle it sits beside the .addin, so
+    # the Assembly element must be the bare file name -- otherwise Revit cannot
+    # resolve it and the add-in silently fails to load.
+    $addinXml = [xml](Get-Content $AddinFile)
+    $addinXml.RevitAddIns.AddIn.Assembly = 'RhinoInside.Revit.Loader.dll'
+    $addinXml.Save((Join-Path $versionDir 'RhinoInside.Revit.addin'))
+
+    # Stage 2: the version-specific payload
+    foreach ($file in @(
+        'RhinoInside.Revit.AddIn.dll',
+        'RhinoInside.Revit.dll',
+        'RhinoInside.Revit.External.dll',
+        'RhinoInside.Revit.xml',
+        'Lokad.ILPack.dll'
+    )) {
+        Copy-Required (Join-Path $addInOut $file) $payloadDir
+    }
+
+    Copy-Required (Join-Path $ghOut 'RhinoInside.Revit.GH.gha') $payloadDir
+    Copy-Required $NativeDll $payloadDir
+    Copy-Required $Manifest  $payloadDir
+}
+
+# ------------------------------------------------ PackageContents.xml ------
+# One <Components> block per Revit version. RuntimeRequirements pins each block
+# to a single series so Revit loads only the payload compiled for it.
+$components = foreach ($revit in $RevitVersions) {
+@"
+	<Components Description="Revit $revit">
+		<RuntimeRequirements OS="Win64" Platform="Revit" SeriesMin="R$revit" SeriesMax="R$revit"/>
+		<ComponentEntry AppName="Rhino.Inside.Revit" ModuleName="./Contents/$revit/RhinoInside.Revit.addin"/>
+	</Components>
+"@
+}
+
+$packageContents = @"
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage SchemaVersion="1.0" AutodeskProduct="Revit" ProductType="Application" Name="Rhino.Inside.Revit" AppVersion="1.35" Description="Rhino.Inside.Revit - Run Rhino and Grasshopper inside Autodesk Revit" Author="McNeel" ProductCode="{02EFF7F0-4921-4FD3-91F6-A87B6BA9BF74}" UpgradeCode="{02EFF7F0-4921-4FD3-91F6-A87B6BA9BF75}">
+	<CompanyDetails Name="Robert McNeel and Associates" Email="tech@mcneel.com" Url="https://www.rhino3d.com/inside/revit/"/>
+$($components -join "`n")
+</ApplicationPackage>
+"@
+
+$xmlPath = Join-Path $BundleRoot 'PackageContents.xml'
+[System.IO.File]::WriteAllText($xmlPath, $packageContents, (New-Object System.Text.UTF8Encoding $false))
+
+Write-Host ""
+Write-Host "Bundle written to $BundleRoot" -ForegroundColor Green
+Write-Host "Revit versions: $($RevitVersions -join ', ')" -ForegroundColor Green
+Write-Host ""
+Write-Host "To install locally, copy it to:" -ForegroundColor Gray
+Write-Host "  $env:APPDATA\Autodesk\ApplicationPlugins\" -ForegroundColor Gray
