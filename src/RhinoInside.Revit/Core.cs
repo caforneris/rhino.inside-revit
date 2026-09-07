@@ -66,8 +66,17 @@ namespace RhinoInside.Revit
       if (!Enum.TryParse(Environment.GetEnvironmentVariable("RhinoInside_StartupMode"), out CoreStartupMode mode))
         mode = CoreStartupMode.Default;
 
+      // CARVER deployment: start at Revit launch, not when first needed.
+      //
+      // This bundle ships with opennurbs isolation disabled (see Startup below), so Rhino and
+      // Revit's 3DM importer compete for one module named opennurbs.dll. Whichever loads first
+      // wins the name. When a model with a Rhino import is displayed or asked for geometry
+      // before Rhino starts, Revit's copy wins and RhinoCore dies inside its native startup with
+      // an access violation in coreclr - the crash at "Creating RhinoCore...". Starting on
+      // ApplicationInitialized, before any document can exist, makes Rhino's copy the one that
+      // wins, every session, with no admin rights and no manifest in the Revit folder.
       if (mode == CoreStartupMode.Default)
-        mode = CoreStartupMode.WhenNeeded;
+        mode = CoreStartupMode.OnStartup;
 
       return mode;
     }
@@ -171,18 +180,27 @@ namespace RhinoInside.Revit
     internal static ARUI.Result OnShutdown(ARUI.UIControlledApplication uiCtrlApp)
     {
       using (Logger.LogScope())
+      using (ShutdownTrace.Scope("Core.OnShutdown"))
       {
+        // Installed first so it covers the whole teardown, including everything that runs
+        // after Revit closes its journal and this method has already returned.
+        ShutdownTrace.InstallLateCrashHandler();
+
         try
         {
-          return Revit.Shutdown();
+          var result = Revit.Shutdown();
+          ShutdownTrace.Write("Revit.Shutdown", $"returned {result}");
+          return result;
         }
-        catch
+        catch (Exception e)
         {
+          ShutdownTrace.Fail("Core.OnShutdown", e);
           return ARUI.Result.Failed;
         }
         finally
         {
           AssemblyResolver.Enabled = false;
+          ShutdownTrace.Write("AssemblyResolver", "disabled");
         }
       }
     }

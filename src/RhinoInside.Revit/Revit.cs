@@ -21,6 +21,42 @@ namespace RhinoInside.Revit
         if (result != ARUI.Result.Succeeded)
           return result;
 
+        // Refuse, rather than crash, when Revit's own opennurbs.dll already owns the name.
+        //
+        // With isolation disabled there is exactly one opennurbs.dll per process. If Revit's
+        // 3DM importer loaded Autodesk's build first, constructing RhinoCore binds Rhino's
+        // native startup to it and Revit dies with an access violation in coreclr at
+        // "Creating RhinoCore..." - no managed exception, no chance to report. That is what
+        // every crash dump on this deployment showed. The only recovery is a restart with
+        // Rhino starting first, so say so here instead of taking the session down.
+        if (IsForeignOpenNurbsLoaded(out string foreignPath))
+        {
+          Core.Host.Services.WriteJournalComment($"[RIR-DEBUG] Refusing to start RhinoCore: foreign opennurbs.dll already loaded from '{foreignPath}'", timeStamp: true);
+
+          using
+          (
+            var taskDialog = new ARUI.TaskDialog("Rhino.Inside")
+            {
+              Id = $"{typeof(Revit).FullName}.OnStartup.ForeignOpenNurbs",
+              MainIcon = External.UI.TaskDialogIcons.IconError,
+              TitleAutoPrefix = true,
+              AllowCancellation = true,
+              MainInstruction = "Rhino.Inside cannot start in this Revit session",
+              MainContent = "Revit's 3DM importer has already loaded its own copy of opennurbs.dll, " +
+                            "and Rhino ships a library with the same name. Starting Rhino now would crash Revit.",
+              ExpandedContent = $"Loaded from:\n{foreignPath}\n\n" +
+                                "This happens when a model that contains a Rhino import is shown or queried " +
+                                "before Rhino.Inside starts.",
+              FooterText = "Restart Revit and let Rhino.Inside start before opening the model."
+            }
+          )
+          {
+            taskDialog.Show();
+          }
+
+          return ARUI.Result.Cancelled;
+        }
+
         MainWindow = (WindowHandle) Core.Host.MainWindowHandle;
 
         try   { result = Rhinoceros.Startup(); }
@@ -42,20 +78,60 @@ namespace RhinoInside.Revit
       return ARUI.Result.Succeeded;
     }
 
-    internal static ARUI.Result Shutdown()
+    /// <summary>
+    /// Whether a module named opennurbs.dll is resident that is not Rhino's own.
+    /// </summary>
+    /// <remarks>
+    /// Rhino's copy lives under the Rhino system folder reported by the installed
+    /// distribution. Anything else - in practice Revit's own opennurbs.dll beside Revit.exe,
+    /// loaded by its 3DM importer - is foreign, and RhinoCore cannot be started on top of it.
+    /// </remarks>
+    internal static bool IsForeignOpenNurbsLoaded(out string path)
     {
-      if (!MainWindow.IsZero)
+      path = default;
+
+      var module = LibraryHandle.GetLoadedModule("opennurbs.dll");
+      if (module == LibraryHandle.Zero)
+        return false;
+
+      path = module.ModuleFileName;
+      if (string.IsNullOrEmpty(path))
+        return false;
+
+      var rhinoSystem = Core.Distribution?.Path;
+      if (!string.IsNullOrEmpty(rhinoSystem))
       {
-        Rhinoceros.Shutdown();
-
-        // Unregister some events
-        Core.Host.Services.DocumentChanged -= OnDocumentChanged;
-        Core.Host.Idling -= OnIdle;
-
-        MainWindow.SetHandleAsInvalid();
+        var rhinoSystemFull = System.IO.Path.GetFullPath(rhinoSystem).TrimEnd('\\') + '\\';
+        if (System.IO.Path.GetFullPath(path).StartsWith(rhinoSystemFull, StringComparison.OrdinalIgnoreCase))
+          return false;
       }
 
-      return ARUI.Result.Succeeded;
+      return true;
+    }
+
+    internal static ARUI.Result Shutdown()
+    {
+      using (Diagnostics.ShutdownTrace.Scope("Revit.Shutdown"))
+      {
+        if (MainWindow.IsZero)
+        {
+          Diagnostics.ShutdownTrace.Write("Revit.Shutdown", "MainWindow is zero - Rhino was never started, nothing to tear down");
+          return ARUI.Result.Succeeded;
+        }
+
+        var rhinoResult = Rhinoceros.Shutdown();
+        Diagnostics.ShutdownTrace.Write("Rhinoceros.Shutdown", $"returned {rhinoResult}");
+
+        // Unregister some events. Guarded individually so a failure here cannot strand the
+        // steps after it - see the note on ShutdownTrace.Try.
+        Diagnostics.ShutdownTrace.Try("Revit.DocumentChanged -= OnDocumentChanged", () => Core.Host.Services.DocumentChanged -= OnDocumentChanged);
+        Diagnostics.ShutdownTrace.Try("Revit.Idling -= OnIdle", () => Core.Host.Idling -= OnIdle);
+        Diagnostics.ShutdownTrace.Try("MainWindow.SetHandleAsInvalid", () => MainWindow.SetHandleAsInvalid());
+
+        // Reported to Revit as success regardless, as before: a teardown problem is ours to
+        // read in the trace, not a modal dialog in the user's face on the way out.
+        return ARUI.Result.Succeeded;
+      }
     }
 
     static bool isRefreshActiveViewPending = false;
