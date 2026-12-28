@@ -12,7 +12,6 @@ namespace RhinoInside.Revit.GH.Types
   [Kernel.Attributes.Name("Structural Component")]
   public class StructuralInstance : FamilyInstance, IGH_StructuralInstance
   {
-    protected override bool SetValue(ARDB.Element element) => IsValidElement(element) && base.SetValue(element);
     public static new bool IsValidElement(ARDB.Element element)
     {
       return ((element as ARDB.FamilyInstance)?.StructuralType) != ARDB.Structure.StructuralType.NonStructural;
@@ -22,9 +21,6 @@ namespace RhinoInside.Revit.GH.Types
     public StructuralInstance(ARDB.FamilyInstance value) : base(value) { }
 
     #region Joins
-    public static bool IsStructuralFraming(ARDB.FamilyInstance frame) =>
-      frame.Symbol.Family.FamilyPlacementType == ARDB.FamilyPlacementType.CurveDrivenStructural;
-
     public bool? IsJoinAllowedAtStart
     {
       get => Value is ARDB.FamilyInstance frame && IsStructuralFraming(frame) ?
@@ -109,12 +105,18 @@ namespace RhinoInside.Revit.GH.Types
     //  }
     //}
     #endregion
+
+    #region Structure
+    internal static bool IsStructuralFraming(ARDB.FamilyInstance frame) =>
+      frame.Symbol.Family.FamilyPlacementType == ARDB.FamilyPlacementType.CurveDrivenStructural;
+
+    public override bool Structural => Value is object;
+    #endregion
   }
 
   [Kernel.Attributes.Name("Structural Beam")]
   public class StructuralBeam : StructuralInstance
   {
-    protected override bool SetValue(ARDB.Element element) => IsValidElement(element) && base.SetValue(element);
     public static new bool IsValidElement(ARDB.Element element)
     {
       return ((element as ARDB.FamilyInstance)?.StructuralType) == ARDB.Structure.StructuralType.Beam;
@@ -161,7 +163,6 @@ namespace RhinoInside.Revit.GH.Types
   [Kernel.Attributes.Name("Structural Brace")]
   public class StructuralBrace : StructuralInstance
   {
-    protected override bool SetValue(ARDB.Element element) => IsValidElement(element) && base.SetValue(element);
     public static new bool IsValidElement(ARDB.Element element)
     {
       return ((element as ARDB.FamilyInstance)?.StructuralType) == ARDB.Structure.StructuralType.Brace;
@@ -174,7 +175,6 @@ namespace RhinoInside.Revit.GH.Types
   [Kernel.Attributes.Name("Structural Column")]
   public class StructuralColumn : StructuralInstance
   {
-    protected override bool SetValue(ARDB.Element element) => IsValidElement(element) && base.SetValue(element);
     public static new bool IsValidElement(ARDB.Element element)
     {
       return ((element as ARDB.FamilyInstance)?.StructuralType) == ARDB.Structure.StructuralType.Column;
@@ -222,7 +222,6 @@ namespace RhinoInside.Revit.GH.Types
   [Kernel.Attributes.Name("Structural Foundation")]
   public class StructuralFooting : StructuralInstance
   {
-    protected override bool SetValue(ARDB.Element element) => IsValidElement(element) && base.SetValue(element);
     public static new bool IsValidElement(ARDB.Element element)
     {
       return ((element as ARDB.FamilyInstance)?.StructuralType) == ARDB.Structure.StructuralType.Footing;
@@ -235,7 +234,6 @@ namespace RhinoInside.Revit.GH.Types
   [Kernel.Attributes.Name("Structural Framing")]
   public class StructuralFraming : StructuralInstance
   {
-    protected override bool SetValue(ARDB.Element element) => IsValidElement(element) && base.SetValue(element);
     public static new bool IsValidElement(ARDB.Element element)
     {
       return ((element as ARDB.FamilyInstance)?.StructuralType) == ARDB.Structure.StructuralType.UnknownFraming;

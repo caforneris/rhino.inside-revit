@@ -9,8 +9,8 @@ using Rhino.Geometry;
 using ARDB = Autodesk.Revit.DB;
 using EditorBrowsableAttribute = System.ComponentModel.EditorBrowsableAttribute;
 using EditorBrowsableState = System.ComponentModel.EditorBrowsableState;
-using SD = System.Drawing;
 using OS = System.Environment;
+using SD = System.Drawing;
 
 namespace RhinoInside.Revit.GH.Components
 {
@@ -90,7 +90,7 @@ namespace RhinoInside.Revit.GH.Components
 
     readonly VersioningIssues VersioningStatus = default;
 
-    #if DEBUG
+#if DEBUG
     public override string InstanceDescription =>
       $"{base.InstanceDescription}{OS.NewLine}{VersionDescription}";
 
@@ -98,12 +98,15 @@ namespace RhinoInside.Revit.GH.Components
     {
       get
       {
-        ComponentVersionAttribute.GetVersionHistory(GetType(), out var introduced, out var _, out var deprecated);
+        ComponentVersionAttribute.GetVersionHistory(GetType(), out var introduced, out var updated, out var deprecated);
 
         var versionDescription = string.Empty;
 
         if (introduced is object)
           versionDescription += $"Introduced in v{introduced}" + OS.NewLine;
+
+        if (introduced is object)
+          versionDescription += $"Updated in v{updated}" + OS.NewLine;
 
         if (Obsolete)
         {
@@ -120,7 +123,7 @@ namespace RhinoInside.Revit.GH.Components
         return versionDescription;
       }
     }
-    #endif
+#endif
 
     #region Obsolete
     public override bool Obsolete => VersioningStatus.HasFlag(VersioningIssues.Obsolete) || base.Obsolete;
@@ -272,6 +275,26 @@ namespace RhinoInside.Revit.GH.Components
     protected bool IsAborted => UnhandledException is object;
     protected virtual bool AbortOnContinuableException => false;
 
+    internal AbortToken AbortToken
+    {
+      get
+      {
+        return OnPingDocument() is GH_Document document ?
+          new AbortToken(() =>
+          {
+#if RHINO_9
+            if (document.AbortRequested is true)
+#else
+            if (GH_Document.IsEscapeKeyDown())
+#endif
+              throw new OperationCanceledException();
+
+            return false;
+          }) :
+        default;
+      }
+    }
+
     static Component ComputingComponent;
     public sealed override void ComputeData()
     {
@@ -400,6 +423,7 @@ namespace RhinoInside.Revit.GH.Components
           AddRuntimeMessage(GH_RuntimeMessageLevel.Error, argument.Message, argument.Value as Rhino.Geometry.GeometryBase);
           break;
 
+        case System.ComponentModel.WarningException _:
         case Exceptions.RuntimeException _:
           if (!AbortOnContinuableException)
           {
@@ -432,6 +456,10 @@ namespace RhinoInside.Revit.GH.Components
 
         case Autodesk.Revit.Exceptions.ApplicationException _:
           AddRuntimeMessage(GH_RuntimeMessageLevel.Error, $"{e.Source}: {e.Message}");
+          break;
+
+        case OperationCanceledException _:
+          AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "Operation cancelled by the user");
           break;
 
         case System.MissingMemberException _:

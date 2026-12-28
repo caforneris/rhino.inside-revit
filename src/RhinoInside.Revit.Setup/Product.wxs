@@ -16,7 +16,7 @@
              Description="$(var.ProductName)"
              Keywords="Installer;Rhino;Inside;Revit"
              Comments="$(var.ProductVersion)"
-             InstallerVersion="301"
+             InstallerVersion="500"
              Platform="$(var.Platform)"
              InstallScope="perMachine"
              InstallPrivileges="elevated"
@@ -86,6 +86,11 @@
       <ComponentGroupRef Id="Addins.2026.RhinoInsideRevit" />
     </Feature>
 
+    <Feature Id="Revit.2027.Addin" Title="Revit 2027 Addin" Level="1">
+      <Condition Level="0">REVIT2027_INSTALLLOCATION=""</Condition>
+      <ComponentGroupRef Id="Addins.2027.RhinoInsideRevit" />
+    </Feature>
+
     <UIRef Id="WixUI_Advanced"/>
     <Property Id="ApplicationFolderName" Value="RhinoInside.Revit" />
     <Property Id="WixAppFolder" Value="WixPerMachine" />
@@ -95,17 +100,15 @@
     <WixVariable Id="WixUIDialogBmp" Value="Dialog.png" />
     <WixVariable Id="WixUIBannerBmp" Value="Banner.png" />
 
-    <CustomAction
-            Id="OverwriteWixSetDefaultPerMachineFolder"
-            Property="WixPerMachineFolder"
-            Value="[CommonAppDataFolder]Autodesk\Revit\Addins"
-    />
-    <CustomAction
-            Id="OverwriteWixSetDefaultPerUserFolder"
-            Property="WixPerUserFolder"
-            Value="[AppDataFolder]Autodesk\Revit\Addins"
-    />
-    <CustomAction Id="SetARPINSTALLLOCATION" Property="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]"/>
+    <CustomAction Id="OverwriteWixSetDefaultPerMachineFolder"
+                  Property="WixPerMachineFolder"
+                  Value="[CommonAppDataFolder]McNeel\Rhino.Inside\Revit\$(var.MajorMinorVersion)"/>
+    <CustomAction Id="OverwriteWixSetDefaultPerUserFolder"
+                  Property="WixPerUserFolder"
+                  Value="[AppDataFolder]McNeel\Rhino.Inside\Revit\$(var.MajorMinorVersion)"/>
+    <CustomAction Id="SetARPINSTALLLOCATION"
+                  Property="ARPINSTALLLOCATION"
+                  Value="[APPLICATIONFOLDER]"/>
 
     <?if $(var.ExpirationPeriod) > 0 ?>
 
@@ -124,6 +127,7 @@
     </InstallUISequence>
 
     <InstallExecuteSequence>
+      <AppSearch Before="CostFinalize" />
       <Custom Action="OverwriteWixSetDefaultPerUserFolder" After="WixSetDefaultPerUserFolder" />
       <Custom Action="OverwriteWixSetDefaultPerMachineFolder" After="WixSetDefaultPerMachineFolder" />
       <Custom Action="SetARPINSTALLLOCATION" After="InstallValidate"/>

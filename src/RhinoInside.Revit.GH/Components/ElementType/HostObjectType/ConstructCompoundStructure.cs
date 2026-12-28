@@ -131,14 +131,14 @@ namespace RhinoInside.Revit.GH.Components.HostObjects
 
     protected override void TrySolveInstance(IGH_DataAccess DA)
     {
-      if (!Parameters.Document.GetDataOrDefault(this, DA, "Document", out var doc))
+      if (!Parameters.Document.GetDocumentOrCurrent(this, DA, out var doc))
         return;
 
       bool update = false;
       update |= Params.GetDataList(DA, "Exterior Layers", out IList<Types.CompoundStructureLayer> exterior);
       update |= Params.GetDataList(DA, "Core Layers", out IList<Types.CompoundStructureLayer> core);
       update |= Params.GetDataList(DA, "Interior Layers", out IList<Types.CompoundStructureLayer> interior);
-      update |= Params.GetData(DA, "Total Thickness", out double? minThickness);
+      update |= Params.GetData(DA, "Total Thickness", out double? thickness);
       update |= Params.GetData(DA, "Wrapping At Inserts", out Types.OpeningWrappingCondition openingWrapping);
       update |= Params.GetData(DA, "Wrapping At Ends", out Types.EndCapCondition endCaps);
       update |= Params.GetData(DA, "Sample Height", out double? sampleHeight);
@@ -147,12 +147,12 @@ namespace RhinoInside.Revit.GH.Components.HostObjects
       if(update)
       {
         var structure = sampleHeight.HasValue ?
-          new Types.CompoundStructure(doc, sampleHeight.Value) :
-          new Types.CompoundStructure(doc);
+          new Types.CompoundStructure(doc.Value, sampleHeight.Value) :
+          new Types.CompoundStructure(doc.Value);
 
         structure.SetLayers(exterior, core, interior);
 
-        if(minThickness.HasValue) structure.SetWidth(minThickness.Value);
+        structure.Thickness = thickness;
         structure.OpeningWrapping = openingWrapping;
         structure.EndCap = endCaps;
 

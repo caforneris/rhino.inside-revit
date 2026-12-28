@@ -133,10 +133,10 @@ namespace RhinoInside.Revit.GH.Components.HostObjects
       Params.TrySetDataList(DA, "Exterior Layers", () => exterior);
       Params.TrySetDataList(DA, "Core Layers", () => core);
       Params.TrySetDataList(DA, "Interior Layers", () => interior);
-      Params.TrySetData(DA, "Total Thickness", () => structure.GetWidth());
+      Params.TrySetData(DA, "Total Thickness", () => structure.Thickness);
       Params.TrySetData(DA, "Wrapping At Inserts", () => structure.OpeningWrapping);
       Params.TrySetData(DA, "Wrapping At Ends", () => structure.EndCap);
-      if (structure.Value.IsVerticallyCompound)
+      if (structure.Value?.IsVerticallyCompound is true)
       {
         Params.TrySetData(DA, "Sample Height", () => structure.SampleHeight);
         Params.TrySetData(DA, "Cutoff Height", () => structure.CutoffHeight);

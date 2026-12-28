@@ -21,9 +21,8 @@ namespace RhinoInside.Revit.GH.Types
         return "<None>";
       }
     }
-    #endregion
-
     public new ARDB.CompoundStructure Value => base.Value as ARDB.CompoundStructure;
+    #endregion
 
     public CompoundStructure() : base() { }
     public CompoundStructure(ARDB.Document doc, ARDB.CompoundStructure value) : base(doc, value) { }
@@ -143,21 +142,21 @@ namespace RhinoInside.Revit.GH.Types
         {
           exterior[e] = new CompoundStructureLayer(Document, layers[l]);
           if (l == material) exterior[e].StructuralMaterial = true;
-          if (l == variable) exterior[e].VariableWidth = true;
+          if (l == variable) exterior[e].VariableThickness = true;
         }
 
         for (int c = 0; c < core.Count; ++c, ++l)
         {
           core[c] = new CompoundStructureLayer(Document, layers[l]);
           if (l == material) core[c].StructuralMaterial = true;
-          if (l == variable) core[c].VariableWidth = true;
+          if (l == variable) core[c].VariableThickness = true;
         }
 
         for (int i = 0; i < interior.Count; ++i, ++l)
         {
           interior[i] = new CompoundStructureLayer(Document, layers[l]);
           if (l == material) interior[i].StructuralMaterial = true;
-          if (l == variable) interior[i].VariableWidth= true;
+          if (l == variable) interior[i].VariableThickness= true;
         }
       }
       else exterior = core = interior = default;
@@ -189,44 +188,44 @@ namespace RhinoInside.Revit.GH.Types
           for (int e = 0; e < exterior?.Count; ++e, ++l)
           {
             structure.SetParticipatesInWrapping(l, exterior[e].LayerCapFlag.Value);
-            if (exterior[e].VariableWidth.Value) structure.VariableLayerIndex = l;
+            if (exterior[e].VariableThickness.Value) structure.VariableLayerIndex = l;
           }
 
           for (int c = 0; c < core?.Count; ++c, ++l)
           {
             if (core[c].StructuralMaterial.Value) structure.StructuralMaterialIndex = l;
-            if (core[c].VariableWidth.Value) structure.VariableLayerIndex = l;
+            if (core[c].VariableThickness.Value) structure.VariableLayerIndex = l;
           }
 
           for (int i = 0; i < interior?.Count; ++i, ++l)
           {
             structure.SetParticipatesInWrapping(l, interior[i].LayerCapFlag.Value);
-            if (interior[i].VariableWidth.Value) structure.VariableLayerIndex = l;
+            if (interior[i].VariableThickness.Value) structure.VariableLayerIndex = l;
           }
         }
       }
     }
 
-    public double GetWidth()
+    public double? Thickness
     {
-      return Value is ARDB.CompoundStructure structure ? structure.GetWidth() * Revit.ModelUnits : 0.0;
-    }
-
-    public void SetWidth(double width)
-    {
-      width /= Revit.ModelUnits;
-      if (Value is ARDB.CompoundStructure structure)
+      get => Value is ARDB.CompoundStructure structure ? structure.GetWidth() * Revit.ModelUnits : default(double?);
+      set
       {
-        var total = structure.GetWidth();
-        var count = structure.LayerCount;
-        for (int l = 0; l < count; ++l)
+        if (!value.HasValue) return;
+        var thickness = value.Value / Revit.ModelUnits;
+        if (Value is ARDB.CompoundStructure structure)
         {
-          var w = structure.GetLayerWidth(l);
-          if (w == 0.0) continue;
+          var total = structure.GetWidth();
+          var count = structure.LayerCount;
+          for (int l = 0; l < count; ++l)
+          {
+            var w = structure.GetLayerWidth(l);
+            if (w == 0.0) continue;
 
-          var function = structure.GetLayerFunction(l);
-          if(function != ARDB.MaterialFunctionAssignment.StructuralDeck)
-            structure.SetLayerWidth(l, w / total * width);
+            var function = structure.GetLayerFunction(l);
+            if (function != ARDB.MaterialFunctionAssignment.StructuralDeck)
+              structure.SetLayerWidth(l, w / total * thickness);
+          }
         }
       }
     }
@@ -270,6 +269,23 @@ namespace RhinoInside.Revit.GH.Types
           structure.CutoffHeight = value.Value / Revit.ModelUnits;
       }
     }
+
+    public int? StructuralLayerIndex
+    {
+      get => Value?.StructuralMaterialIndex;
+      set { if (value.HasValue && Value is object) Value.StructuralMaterialIndex = value.Value; }
+    }
+
+    public int? VariableLayerIndex
+    {
+      get => Value?.VariableLayerIndex;
+      set { if (value.HasValue && Value is object) Value.VariableLayerIndex = value.Value; }
+    }
+
+    public double? VariableLayerThickness
+    {
+      get => Value?.VariableLayerIndex >= 0 ? Value.GetLayerWidth(Value.VariableLayerIndex) * Revit.ModelUnits : default(double?);
+    }
     #endregion
   }
 
@@ -282,16 +298,18 @@ namespace RhinoInside.Revit.GH.Types
       get
       {
         if (Value is ARDB.CompoundStructureLayer layer)
-          return $"{layer.Function} : {layer.Width * Revit.ModelUnits} {Grasshopper.Kernel.GH_Format.RhinoUnitSymbol()}";
+          return $"{layer.Function} : {layer.Width * Revit.ModelUnits} {GH_Format.RhinoUnitSymbol()}";
 
         return "<None>";
       }
     }
-    #endregion
 
     public new ARDB.CompoundStructureLayer Value => base.Value as ARDB.CompoundStructureLayer;
+    #endregion
 
+    #region ICloneable
     object ICloneable.Clone() => new CompoundStructureLayer(this);
+    #endregion
 
     public CompoundStructureLayer() : base() { }
     public CompoundStructureLayer(CompoundStructureLayer value) : base(value?.Document, value is null ? null : new ARDB.CompoundStructureLayer(value.Value)) { }
@@ -335,7 +353,7 @@ namespace RhinoInside.Revit.GH.Types
 
     public static double MinWidth => ARDB.CompoundStructure.GetMinimumLayerThickness() * Revit.ModelUnits;
 
-    public double? Width
+    public double? Thickness
     {
       get => Value is ARDB.CompoundStructureLayer layer ? layer.Width * Revit.ModelUnits : default;
       set
@@ -345,14 +363,14 @@ namespace RhinoInside.Revit.GH.Types
       }
     }
 
-    bool variableWidth = false;
-    public bool? VariableWidth
+    bool variableThickness = false;
+    public bool? VariableThickness
     {
-      get => Value is ARDB.CompoundStructureLayer ? variableWidth : default;
+      get => Value is ARDB.CompoundStructureLayer ? variableThickness : default;
       set
       {
         if (value is object && Value is ARDB.CompoundStructureLayer layer)
-          variableWidth = value.Value;
+          variableThickness = value.Value;
       }
     }
 

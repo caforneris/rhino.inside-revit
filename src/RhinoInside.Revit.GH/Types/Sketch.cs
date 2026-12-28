@@ -14,6 +14,7 @@ namespace RhinoInside.Revit.GH.Types
   interface ISketchAccess
   {
     Sketch Sketch { get; }
+    Plane SketchPlane { get; }
   }
 
   [Kernel.Attributes.Name("Sketch")]
@@ -24,21 +25,6 @@ namespace RhinoInside.Revit.GH.Types
 
     public Sketch() : base() { }
     public Sketch(ARDB.Sketch sketch) : base(sketch) { }
-
-    public override bool CastFrom(object source)
-    {
-      if (source is Element element)
-      {
-        if (element.Value?.GetSketch() is ARDB.Sketch sketch) return SetValue(sketch);
-        else
-        {
-          ResetValue();
-          return true;
-        }
-      }
-
-      return base.CastFrom(source);
-    }
 
     #region IGH_PreviewData
     protected override void DrawViewportWires(GH_PreviewWireArgs args)
@@ -120,7 +106,7 @@ namespace RhinoInside.Revit.GH.Types
       {
         if (!_TrimmedSurface.HasValue && Value is ARDB.Sketch sketch)
         {
-          var loops = sketch.Profile.ToCurveMany().Where(x => x.IsClosed).ToArray();
+          var loops = sketch.Profile.ToPolyCurves();
           var plane = sketch.SketchPlane.GetPlane().ToPlane();
 
           if (loops.Length > 0)
@@ -167,7 +153,7 @@ namespace RhinoInside.Revit.GH.Types
       {
         if (Value is ARDB.Sketch sketch)
         {
-          var slopeArrow = sketch.GetDependentElements(ERDB.CompoundElementFilter.ElementClassFilter(typeof(ARDB.CurveElement))).
+          var slopeArrow = sketch.GetDependentElements(ERDB.ElementFilters.ElementClassFilter(typeof(ARDB.CurveElement))).
             Select(Document.GetElement).FirstOrDefault(x => x.get_Parameter(ARDB.BuiltInParameter.SPECIFY_SLOPE_OR_OFFSET) is object);
 
           return GetElement<CurveElement>(slopeArrow);
@@ -186,7 +172,7 @@ namespace RhinoInside.Revit.GH.Types
       if (normal.IsParallelTo(plane.Normal, tol.AngleTolerance) == 0)
         return false;
 
-      var profiles = sketch.Profile.ToArray(GeometryDecoder.ToPolyCurve);
+      var profiles = sketch.Profile.ToCurves();
       if (profiles.Length != boundaries.Count)
         return false;
 
@@ -208,7 +194,7 @@ namespace RhinoInside.Revit.GH.Types
         if (constraintsRemoved) return;
         var constraintsIds = sketch.GetDependentElements
         (
-          ERDB.CompoundElementFilter.Intersect
+          ERDB.ElementFilters.Intersect
           (
           new ARDB.ElementClassFilter(typeof(ARDB.Dimension)),
           new ARDB.ElementCategoryFilter(ARDB.BuiltInCategory.OST_WeakDims)

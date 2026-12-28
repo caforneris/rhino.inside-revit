@@ -114,7 +114,7 @@ namespace RhinoInside.Revit.GH.Components.ModelElements
         DA, "Model Lines", () =>
         sketch?.Value?.GetProfileCurveElements().
         Select(x => x.Select(Types.CurveElement.FromElement)).
-        TakeWhileIsNotEscapeKeyDown(this)
+        TakeWhileNotAborted(AbortToken)
       );
 
       Params.TrySetDataTree
@@ -128,7 +128,7 @@ namespace RhinoInside.Revit.GH.Components.ModelElements
           {
             var segment = x[0].GeometryCurve;
             var point = segment.Evaluate(segment.GetRawParameter(0.5), normalized: false).ToPoint3d();
-            var loop = brep.
+            var loop = brep?.
               Loops.
               OrderBy(e => e.To3dCurve() is Curve lc && lc.ClosestPoint(point, out var t, tol.VertexTolerance) ? lc.PointAt(t).DistanceTo(point) : double.PositiveInfinity).
               FirstOrDefault();
@@ -140,7 +140,7 @@ namespace RhinoInside.Revit.GH.Components.ModelElements
               default: return Enumerable.Repeat(0, x.Count);
             }
           }).
-          TakeWhileIsNotEscapeKeyDown(this);
+          TakeWhileNotAborted(AbortToken);
         }
       );
 

@@ -1,60 +1,60 @@
 using System;
-using System.Linq;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Architecture;
+using Autodesk.Revit.DB.Mechanical;
 
 namespace RhinoInside.Revit.External.DB
 {
   using Extensions;
 
-  class ElementEnumerator : IEnumerator<Element>
+  abstract class ElementCollector
   {
-    public ElementEnumerator(FilteredElementCollector collector, Predicate<Element> predicate)
-    {
-      Collector = collector;
-      Pass = predicate;
-    }
-    readonly FilteredElementCollector Collector;
-    readonly Predicate<Element> Pass;
+    internal virtual IEnumerable<Element> GetSource() => Array.Empty<Element>();
+    internal virtual ElementFilter[] GetFilters() => Array.Empty<ElementFilter>();
+    internal virtual Func<Element, bool> GetPredicate() => default;
 
-    IEnumerator<Element> Iterator;
-
-    object IEnumerator.Current => Current;
-    public Element Current => Iterator?.Current;
-
-    public bool MoveNext()
-    {
-      var iterator = (Iterator ?? (Iterator = Collector.GetElementIterator()));
-      do
-      {
-        if (!iterator.MoveNext())
-          return false;
-      }
-      while (!Pass(iterator.Current));
-
-      return true;
-    }
-
-    public void Reset() => Iterator.Reset();
-
-    public void Dispose()
-    {
-      Iterator.Dispose(); Iterator = null;
-      Collector.Dispose();
-    }
+    internal abstract int Count { get; }
   }
 
-  abstract class ElementCollector : IEnumerable<Element>
+  abstract class ElementCollector<T> : ElementCollector, IEnumerable<T> where T : Element
   {
-    internal abstract FilteredElementCollector GetCollector();
-    internal abstract Predicate<Element> Pass { get; }
-
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-    public IEnumerator<Element> GetEnumerator() => new ElementEnumerator(GetCollector(), Pass);
+    public IEnumerator<T> GetEnumerator()
+    {
+      var source = GetSource();
+      var filters = GetFilters();
+      var filter = filters.Length > 0 ? ElementFilters.Intersect(filters) : null;
+
+      if (source is FilteredElementCollector collector)
+      {
+        collector = collector.WherePasses(ElementFilters.ElementClassFilter(typeof(T)));
+        if (filter?.IsUniverse() is false)
+          collector = collector.WherePasses(ElementFilters.Intersect(filters));
+
+        if (GetPredicate() is Func<Element, bool> predicate)
+          source = collector.Where(predicate);
+        else
+          source = collector;
+      }
+      else
+      {
+        if (GetPredicate() is Func<Element, bool> predicate)
+          source = source.Where(predicate);
+
+        if (filter?.IsUniverse() is false)
+          source = source.Where(x => filter.PassesFilter(x));
+      }
+
+      return source.OfType<T>().GetEnumerator();
+    }
+
+    internal override int Count => Enumerable.Count(this);
   }
 
-  class DocumentCollector : ElementCollector
+  class DocumentCollector<T> : ElementCollector<T> where T : Element
   {
     private readonly Document Document;
     private readonly ElementId ViewId;
@@ -69,7 +69,7 @@ namespace RhinoInside.Revit.External.DB
       LinkId = linkId;
     }
 
-    internal override FilteredElementCollector GetCollector()
+    internal override IEnumerable<Element> GetSource()
     {
       if (ViewId is null)
       {
@@ -77,65 +77,45 @@ namespace RhinoInside.Revit.External.DB
         {
           return new FilteredElementCollector(Document);
         }
-        else if (Document.GetElement(LinkId) is RevitLinkInstance link && link.GetLinkDocument() is Document linkDocument)
-        {
-          return new FilteredElementCollector(linkDocument);
-        }
-        else
-        {
-          // This is here to fire an Autodesk.Revit.Exceptions.ArgumentException.
-          return new FilteredElementCollector(Document, ElementIdExtension.Invalid);
-        }
       }
-      else if (Document.GetElement(ViewId) is View view && view.IsModelView())
+      else if (Document.GetElement(ViewId) is View view)
       {
         if (LinkId is null)
         {
-          return new FilteredElementCollector(Document, ViewId);
+          return view.GetVisibleElementsCollector();
         }
-        else if
-        (
-          view.CollectElements().WherePassFilter
-          (
-            CompoundElementFilter.Intersect
-            (
-              CompoundElementFilter.ElementClassFilter(typeof(RevitLinkInstance)),
-              CompoundElementFilter.ExclusionFilter(new ElementId[] { LinkId }, inverted: true)
-            )
-          ).FirstOrDefault() is RevitLinkInstance
-        )
+        else
         {
           return view.GetVisibleElementsCollector(LinkId);
         }
       }
 
-      return new FilteredElementCollector(Document).WherePasses(CompoundElementFilter.Empty);
+      return FilteredElementCollectorExtension.Invalid(Document);
     }
 
-    internal override Predicate<Element> Pass
+    internal override Func<Element, bool> GetPredicate()
     {
-      get
+      if (ViewId is object)
       {
-        if (ViewId is object && Document.GetElement(ViewId) is View view)
+        if (Document.GetElement(ViewId) is View view)
         {
           var modelClipBox = view.GetModelClipBox();
           if (modelClipBox.GetPlaneEquations(out var modelClipPlanes, Numerical.Tolerance.Default))
           {
-            if (LinkId is object)
+            if (LinkId.IsValid())
             {
               if
               (
-                Document.GetElement(LinkId) is RevitLinkInstance link &&
-                link.GetLinkDocument() is Document linkDocument &&
-                link.GetTransform().TryGetInverse(out var inverse)
+                view.GetVisibleLink<RevitLinkInstance>(LinkId, out var _) is RevitLinkInstance link &&
+                link.GetTransform() is Transform transform
               )
               {
-                if (modelClipPlanes.X.Min.HasValue) modelClipPlanes.X.Min = inverse.OfPlaneEquation(modelClipPlanes.X.Min.Value);
-                if (modelClipPlanes.X.Max.HasValue) modelClipPlanes.X.Max = inverse.OfPlaneEquation(modelClipPlanes.X.Max.Value);
-                if (modelClipPlanes.Y.Min.HasValue) modelClipPlanes.Y.Min = inverse.OfPlaneEquation(modelClipPlanes.Y.Min.Value);
-                if (modelClipPlanes.Y.Max.HasValue) modelClipPlanes.Y.Max = inverse.OfPlaneEquation(modelClipPlanes.Y.Max.Value);
-                if (modelClipPlanes.Z.Min.HasValue) modelClipPlanes.Z.Min = inverse.OfPlaneEquation(modelClipPlanes.Z.Min.Value);
-                if (modelClipPlanes.Z.Max.HasValue) modelClipPlanes.Z.Max = inverse.OfPlaneEquation(modelClipPlanes.Z.Max.Value);
+                if (modelClipPlanes.X.Min.HasValue) modelClipPlanes.X.Min = transform.InverseOfPlaneEquation(modelClipPlanes.X.Min.Value);
+                if (modelClipPlanes.X.Max.HasValue) modelClipPlanes.X.Max = transform.InverseOfPlaneEquation(modelClipPlanes.X.Max.Value);
+                if (modelClipPlanes.Y.Min.HasValue) modelClipPlanes.Y.Min = transform.InverseOfPlaneEquation(modelClipPlanes.Y.Min.Value);
+                if (modelClipPlanes.Y.Max.HasValue) modelClipPlanes.Y.Max = transform.InverseOfPlaneEquation(modelClipPlanes.Y.Max.Value);
+                if (modelClipPlanes.Z.Min.HasValue) modelClipPlanes.Z.Min = transform.InverseOfPlaneEquation(modelClipPlanes.Z.Min.Value);
+                if (modelClipPlanes.Z.Max.HasValue) modelClipPlanes.Z.Max = transform.InverseOfPlaneEquation(modelClipPlanes.Z.Max.Value);
               }
               else return x => false;
             }
@@ -163,59 +143,167 @@ namespace RhinoInside.Revit.External.DB
             };
           }
         }
+        else return x => false;
+      }
 
-        return x => true;
+      return default;
+    }
+
+    internal override int Count
+    {
+      get
+      {
+        if (ViewId is null)
+        {
+          var source = GetSource() as FilteredElementCollector;
+          using (source) return source.GetElementCount();
+        }
+        if (Document.GetElement(ViewId) is View view)
+        {
+          if (LinkId is object && view.GetVisibleLink<RevitLinkInstance>(LinkId, out var _) is null) return 0;
+        }
+        else return 0;
+
+        return base.Count;
       }
     }
   }
 
-  class WherePassesCollector : ElementCollector
-  {
-    readonly ElementCollector Source;
-    readonly ElementFilter Filter;
-    public WherePassesCollector(ElementCollector source, ElementFilter filter)
-    {
-      Source = source;
-      Filter = filter;
-    }
-
-    internal override FilteredElementCollector GetCollector() => Source.GetCollector().WherePasses(Filter);
-    internal override Predicate<Element> Pass => Source.Pass;
-  }
-
-  class WherePassesEnumerable : IEnumerable<Element>
+  class EnumerableCollector<T> : ElementCollector<T> where T : Element
   {
     readonly IEnumerable<Element> Source;
-    readonly ElementFilter Filter;
-    public WherePassesEnumerable(IEnumerable<Element> source, ElementFilter filter)
+    public EnumerableCollector(IEnumerable<Element> source) => Source = source;
+
+    internal override IEnumerable<Element> GetSource() => Source;
+  }
+
+  class FilteredCollector<T> : ElementCollector<T> where T : Element
+  {
+    protected readonly ElementCollector Collector;
+    protected readonly ElementFilter[] Filters;
+
+    public FilteredCollector(ElementCollector collector)
     {
-      Source = source;
-      Filter = filter;
+      Collector = collector;
+      Filters = default;
     }
 
-    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-    public IEnumerator<Element> GetEnumerator()
+    public FilteredCollector(ElementCollector collector, ElementFilter filter)
     {
-      foreach (var element in Source)
-      {
-        if (!Filter.PassesFilter(element)) continue;
-        yield return element;
-      }
+      Collector = collector;
+      Filters = collector.GetFilters().Append(filter).ToArray();
     }
+
+    internal override IEnumerable<Element> GetSource() => Collector.GetSource();
+    internal override ElementFilter[] GetFilters() => Filters ?? Collector.GetFilters();
+    internal override Func<Element, bool> GetPredicate() => Collector.GetPredicate();
   }
 
   public static class ElementEnumerable
   {
-    public static IEnumerable<Element> CollectElements(this Document document) => new DocumentCollector(document);
-    public static IEnumerable<Element> CollectElements(this View view) => new DocumentCollector(view.Document, view.Id);
-    public static IEnumerable<Element> CollectElements(this View view, ElementId linkId) => new DocumentCollector(view.Document, view.Id, linkId);
-
-    public static IEnumerable<Element> WherePassFilter(this IEnumerable<Element> source, ElementFilter filter)
+    private static bool IsDocumentAgnosticFilter(ElementFilter filter)
     {
-      if (source is ElementCollector collector)
-        return new WherePassesCollector(collector, filter);
-      else
-        return new WherePassesEnumerable(source, filter);
+      switch (filter)
+      {
+        case ElementIsElementTypeFilter _: return true;
+        case ElementClassFilter _: return true;
+        case ElementMulticlassFilter _: return true;
+        case AreaFilter _: return true;
+        case AreaTagFilter _: return true;
+        case RoomFilter _: return true;
+        case RoomTagFilter _: return true;
+        case SpaceFilter _: return true;
+        case SpaceTagFilter _: return true;
+        case ElementCategoryFilter category: return !category.CategoryId.IsValid() || category.CategoryId.IsBuiltInId();
+        case ElementMulticategoryFilter category: return category.GetCategoryIds().All(x => !x.IsValid() || x.IsBuiltInId());
+        case ElementIsCurveDrivenFilter _: return true;
+        case ElementParameterFilter parameter: return parameter.GetRules().All
+        (
+          x =>
+          x is FilterStringRule ||
+          x is FilterInverseRule ||
+          x is FilterIntegerRule ||
+          (x is FilterCategoryRule category && category.GetCategories().All(x => !x.IsValid() || x.IsBuiltInId()))
+        );
+#if REVIT_2019
+        case ElementLogicalFilter logical: return logical.GetFilters().All(IsDocumentAgnosticFilter);
+#endif
+      }
+
+      return false;
+    }
+
+    internal static void AssertIsValidFiler(this ElementFilter filter, bool links)
+    {
+      if (links)
+      {
+        if (!IsDocumentAgnosticFilter(filter))
+          throw new System.ComponentModel.WarningException("Complex filtering is not supported on linked models.");
+      }
+    }
+
+    internal static void AssertIsValidFiler(this ElementFilter filter, RevitLinkInstance instance)
+    {
+      AssertIsValidFiler(filter, instance is object);
+    }
+
+    internal static FilteredElementCollector WherePasses(this FilteredElementCollector source, ElementFilter filter, RevitLinkInstance instance)
+    {
+      AssertIsValidFiler(filter, instance);
+      return source.WherePasses(filter);
+    }
+
+    internal static IEnumerable<T> WherePasses<T>(this IEnumerable<T> source, ElementFilter filter, RevitLinkInstance instance) where T : Element
+    {
+      AssertIsValidFiler(filter, instance);
+      return source.WherePasses(filter);
+    }
+
+    public static IEnumerable<Element> CollectElements(this Document document) => new DocumentCollector<Element>(document);
+    public static IEnumerable<Element> CollectElements(this View view) => new DocumentCollector<Element>(view.Document, view.Id);
+    public static IEnumerable<Element> CollectElements(this View view, ElementId linkId) => new DocumentCollector<Element>(view.Document, view.Id, linkId);
+
+    public static int Count<T>(this IEnumerable<T> source) where T : Element
+    {
+      switch (source)
+      {
+        case FilteredElementCollector collector: return collector.GetElementCount();
+        case ElementCollector<T> collector: return collector.Count;
+        default: return Enumerable.Count(source);
+      }
+    }
+
+    public static IEnumerable<T> Take<T>(this IEnumerable<T> source, int count) where T : Element
+    {
+      if (count < 0) source = source.Reverse();
+
+      switch (count)
+      {
+        case int.MinValue: return source;
+        case -int.MaxValue: return source;
+        case 0: return Array.Empty<T>();
+        case int.MaxValue: return source;
+        default: return Enumerable.Take(source, Math.Abs(count));
+      }
+    }
+
+    public static IEnumerable<T> OfClass<T>(this IEnumerable<Element> source) where T : Element
+    {
+      switch (source)
+      {
+        case IEnumerable<T> enumerable:          return enumerable;
+        case ElementCollector elementCollector:  return new FilteredCollector<T>(elementCollector);
+        default: return new EnumerableCollector<T>(source);
+      }
+    }
+
+    public static IEnumerable<T> WherePasses<T>(this IEnumerable<T> source, ElementFilter filter) where T : Element
+    {
+      switch (source)
+      {
+        case ElementCollector<T> collector: return new FilteredCollector<T>(collector, filter);
+        default: return new FilteredCollector<T>(new EnumerableCollector<T>(source), filter);
+      }
     }
   }
 }

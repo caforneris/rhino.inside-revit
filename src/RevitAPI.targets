@@ -39,13 +39,13 @@
   </PropertyGroup>
   <PropertyGroup Condition="$(Configuration.Contains('2023'))">
     <RevitVersion>2023</RevitVersion>
-    <RevitApiVersion>2023.1.0</RevitApiVersion>
+    <RevitApiVersion>2023.0.0</RevitApiVersion>
     <DefineConstants>$(DefineConstants);REVIT_2017;REVIT_2018;REVIT_2019;REVIT_2020;REVIT_2021;REVIT_2022;REVIT_2023</DefineConstants>
     <TargetFramework>net481</TargetFramework>
   </PropertyGroup>
   <PropertyGroup Condition="$(Configuration.Contains('2024'))">
     <RevitVersion>2024</RevitVersion>
-    <RevitApiVersion>2024.0.0</RevitApiVersion>
+    <RevitApiVersion>2024.2.0</RevitApiVersion>
     <DefineConstants>$(DefineConstants);REVIT_2017;REVIT_2018;REVIT_2019;REVIT_2020;REVIT_2021;REVIT_2022;REVIT_2023;REVIT_2024</DefineConstants>
     <TargetFramework>net481</TargetFramework>
   </PropertyGroup>
@@ -60,6 +60,12 @@
     <RevitApiVersion>2026.0.0</RevitApiVersion>
     <DefineConstants>$(DefineConstants);REVIT_2017;REVIT_2018;REVIT_2019;REVIT_2020;REVIT_2021;REVIT_2022;REVIT_2023;REVIT_2024;REVIT_2025;REVIT_2026</DefineConstants>
     <TargetFramework>net8.0-windows</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="$(Configuration.Contains('2027'))">
+    <RevitVersion>2027</RevitVersion>
+    <RevitApiVersion>2027.0.0</RevitApiVersion>
+    <DefineConstants>$(DefineConstants);REVIT_2017;REVIT_2018;REVIT_2019;REVIT_2020;REVIT_2021;REVIT_2022;REVIT_2023;REVIT_2024;REVIT_2025;REVIT_2026;REVIT_2027</DefineConstants>
+    <TargetFramework>net10.0-windows</TargetFramework>
   </PropertyGroup>
 
   <PropertyGroup Condition="$(RevitApiVersion) != ''">

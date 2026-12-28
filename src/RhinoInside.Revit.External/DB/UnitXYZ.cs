@@ -4,8 +4,8 @@ using Autodesk.Revit.DB;
 
 namespace RhinoInside.Revit.External.DB
 {
-  using Numerical;
   using Extensions;
+  using Numerical;
 
   /// <summary>
   /// This class represents a unit length vector.
@@ -28,6 +28,16 @@ namespace RhinoInside.Revit.External.DB
 
     UnitXYZ(XYZ xyz) => Direction = xyz;
     UnitXYZ(double x, double y, double z) => Direction = new XYZ(x, y, z);
+    public UnitXYZ(double x, double y, double z, out double length)
+    {
+      length = Euclidean.Norm(x, y, z);
+      if (length != 0.0)
+      {
+        var inv = 1.0 / length;
+        Direction = new XYZ(x * inv, y * inv, z * inv);
+      }
+      else Direction = NaN.Direction;
+    }
 
     public static implicit operator XYZ(UnitXYZ unit) => unit.Direction;
     public static explicit operator UnitXYZ(XYZ xyz)
@@ -135,7 +145,7 @@ namespace RhinoInside.Revit.External.DB
       var dotOtherNormal = DotProduct(other, normal);
 
       var x = dotThisOther - dotOtherNormal * dotThisNormal;
-      var y = normal.TripleProduct(this, other);
+      var y = TripleProduct(this, other, normal);
 
       var angle = Math.Atan2(y, x);
       return angle < 0.0 ? angle + Constant.Tau : angle;
