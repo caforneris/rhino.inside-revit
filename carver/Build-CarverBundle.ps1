@@ -37,6 +37,10 @@
 .PARAMETER SkipBuild
     Assemble the bundle from existing bin/ output without invoking a build.
 
+.PARAMETER NoSymbols
+    Leave the .pdb files out of the payload. They ship by default so a crash
+    dump can be resolved to file and line -- see the symbols note below.
+
 .EXAMPLE
     ./Build-CarverBundle.ps1
     Builds Revit 2025 + 2026 and writes carver/artifacts/rhinoinside-revit.bundle
@@ -49,7 +53,8 @@ param(
     [string[]] $RevitVersions = @('2025', '2026'),
     [string]   $RhinoVersion  = '8',
     [string]   $OutputPath,
-    [switch]   $SkipBuild
+    [switch]   $SkipBuild,
+    [switch]   $NoSymbols
 )
 
 $ErrorActionPreference = 'Stop'
@@ -90,10 +95,19 @@ if (-not $SkipBuild) {
     foreach ($revit in $RevitVersions) {
         Write-Host "Building Revit $revit ..." -ForegroundColor Cyan
 
-        # Managed payload projects use the -R8 configuration suffix; the Loader
-        # does not (see each .csproj <Configurations>).
-        & dotnet build $Solution -c "Release-$revit-$RhinoDir" -v minimal
-        if ($LASTEXITCODE -ne 0) { throw "Build failed for Release-$revit-$RhinoDir" }
+        # Build the managed payload projects directly rather than the solution.
+        # The solution configurations are named "Release-R8|<revit>" and map to
+        # the per-project "Release-<revit>-R8" configurations, so passing the
+        # project name to the solution fails with MSB4126. The solution config
+        # also includes RhinoInside.Revit.Native (C++), which the dotnet CLI
+        # cannot build; the script takes that DLL prebuilt from bin\x64\Release.
+        # AddIn and GH reference RhinoInside.Revit and RhinoInside.Revit.External,
+        # so those two builds cover the whole managed payload.
+        foreach ($project in @('RhinoInside.Revit.AddIn', 'RhinoInside.Revit.GH')) {
+            & dotnet build (Join-Path $SrcRoot "$project\$project.csproj") `
+                -c "Release-$revit-$RhinoDir" -v minimal
+            if ($LASTEXITCODE -ne 0) { throw "Build failed for $project Release-$revit-$RhinoDir" }
+        }
 
         & dotnet build (Join-Path $SrcRoot 'RhinoInside.Revit.Loader\RhinoInside.Revit.Loader.csproj') `
             -c "Release-$revit" -v minimal
@@ -143,6 +157,38 @@ foreach ($revit in $RevitVersions) {
     Copy-Required (Join-Path $ghOut 'RhinoInside.Revit.GH.gha') $payloadDir
     Copy-Required $NativeDll $payloadDir
     Copy-Required $Manifest  $payloadDir
+
+    # Stage 3: symbols. Release builds set <DebugType>full</DebugType>
+    # (src/Directory.Build.props), so these are real Windows PDBs.
+    #
+    # SOS names the faulting managed method from assembly metadata alone, but
+    # only a PDB turns that into a file and line number -- and only if the PDB
+    # is findable when the dump is opened. Shipping them beside the payload
+    # means a dump stays readable after the build tree is cleaned or the
+    # bundle is copied to another machine. Omit with -NoSymbols for a release
+    # where the extra ~15 MB matters.
+    if (-not $NoSymbols) {
+        foreach ($pdb in @(
+            (Join-Path $loaderOut 'RhinoInside.Revit.Loader.pdb')
+        )) {
+            if (Test-Path $pdb) { Copy-Item -Path $pdb -Destination $versionDir -Force }
+        }
+
+        foreach ($name in @(
+            'RhinoInside.Revit.AddIn',
+            'RhinoInside.Revit',
+            'RhinoInside.Revit.External'
+        )) {
+            $pdb = Join-Path $addInOut "$name.pdb"
+            if (Test-Path $pdb) { Copy-Item -Path $pdb -Destination $payloadDir -Force }
+        }
+
+        $ghPdb = Join-Path $ghOut 'RhinoInside.Revit.GH.pdb'
+        if (Test-Path $ghPdb) { Copy-Item -Path $ghPdb -Destination $payloadDir -Force }
+
+        $nativePdb = [IO.Path]::ChangeExtension($NativeDll, '.pdb')
+        if (Test-Path $nativePdb) { Copy-Item -Path $nativePdb -Destination $payloadDir -Force }
+    }
 }
 
 # ------------------------------------------------ PackageContents.xml ------

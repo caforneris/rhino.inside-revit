@@ -208,38 +208,55 @@ namespace RhinoInside.Revit
 
     internal static ARUI.Result Shutdown()
     {
-      if (core is null)
-        return ARUI.Result.Failed;
-
-      External.ActivationGate.RemoveGateWindow(MainWindow.Handle);
-      MainWindow.BringToFront();
-
-      // Unload Guests
-      CheckOutGuests();
-
-      Command.EndCommand                        -= EndCommand;
-      Command.BeginCommand                      -= BeginCommand;
-
-      RhinoDoc.EndOpenDocumentInitialViewUpdate -= EndOpenDocumentInitialViewUpdate;
-      RhinoDoc.NewDocument                      -= OnNewDocument;
-
-      RhinoApp.MainLoop                         -= MainLoop;
-
-      ShutdownSettings();
-
-      // Unload RhinoCore
-      try
+      using (ShutdownTrace.Scope("Rhinoceros.Shutdown"))
       {
-        core.Dispose();
-        core = null;
-      }
-      catch (Exception /*e*/)
-      {
-        //Debug.Fail(e.Source, e.Message);
-        return ARUI.Result.Failed;
-      }
+        if (core is null)
+        {
+          ShutdownTrace.Write("Rhinoceros.Shutdown", "core is null - RhinoCore was never created");
+          return ARUI.Result.Failed;
+        }
 
-      return ARUI.Result.Succeeded;
+        // Every step below is isolated. Previously these ran unguarded ahead of the
+        // core.Dispose() try block, so one throwing - CheckOutGuests calling into a
+        // third party Grasshopper guest, say - skipped the disposal entirely and left
+        // Rhino live in a process that was already unwinding.
+        ShutdownTrace.Try("ActivationGate.RemoveGateWindow", () => External.ActivationGate.RemoveGateWindow(MainWindow.Handle));
+        ShutdownTrace.Try("MainWindow.BringToFront", () => MainWindow.BringToFront());
+
+        // Unload Guests
+        ShutdownTrace.Try("CheckOutGuests", CheckOutGuests);
+
+        ShutdownTrace.Try("Unhook Rhino events", () =>
+        {
+          Command.EndCommand                        -= EndCommand;
+          Command.BeginCommand                      -= BeginCommand;
+
+          RhinoDoc.EndOpenDocumentInitialViewUpdate -= EndOpenDocumentInitialViewUpdate;
+          RhinoDoc.NewDocument                      -= OnNewDocument;
+
+          RhinoApp.MainLoop                         -= MainLoop;
+        });
+
+        ShutdownTrace.Try("ShutdownSettings", ShutdownSettings);
+
+        // Unload RhinoCore
+        try
+        {
+          ShutdownTrace.Write("RhinoCore.Dispose", "begin");
+          core.Dispose();
+          core = null;
+          ShutdownTrace.Write("RhinoCore.Dispose", "ok - RhinoCore disposed");
+        }
+        catch (Exception e)
+        {
+          // Previously swallowed outright, which is why neither captured crash left a trace.
+          ShutdownTrace.Fail("RhinoCore.Dispose", e);
+          return ARUI.Result.Failed;
+        }
+
+        ShutdownTrace.NoteCleanExit();
+        return ARUI.Result.Succeeded;
+      }
     }
 
     #region Settings
@@ -489,14 +506,35 @@ namespace RhinoInside.Revit
 
       foreach (var guestInfo in Enumerable.Reverse(guests))
       {
+        var name = guestInfo.Guest?.Name ?? guestInfo.ClassType.Name;
+
         if (guestInfo.Guest is null)
+        {
+          ShutdownTrace.Write("CheckOutGuest", $"{name}: never instantiated - skipped");
           continue;
+        }
 
         if (guestInfo.CheckInResult == GuestResult.Succeeded)
+        {
+          // Upstream condition, unchanged since 2021. It skips check-out for exactly the
+          // guests that checked in successfully, so a guest that came up cleanly is never
+          // torn down before RhinoCore is disposed. Traced rather than flipped: if the
+          // trace shows Grasshopper being skipped here on a crashing exit, that is the
+          // thread to pull.
+          ShutdownTrace.Write("CheckOutGuest", $"{name}: CheckInResult=Succeeded - SKIPPED by upstream condition, not checked out");
           continue;
+        }
 
-        try { guestInfo.Guest.EntryPoint(default, new CheckOutArgs()); guestInfo.CheckInResult = GuestResult.Cancelled; }
-        catch (Exception) { }
+        try
+        {
+          guestInfo.Guest.EntryPoint(default, new CheckOutArgs());
+          guestInfo.CheckInResult = GuestResult.Cancelled;
+          ShutdownTrace.Write("CheckOutGuest", $"{name}: checked out ok");
+        }
+        catch (Exception e)
+        {
+          ShutdownTrace.Fail($"CheckOutGuest {name}", e);
+        }
       }
 
       guests = null;
