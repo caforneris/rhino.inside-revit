@@ -99,7 +99,7 @@ payload in that folder actually accepts, which is always exactly one version.
 ## Building
 
 ```powershell
-./carver/Build-CarverBundle.ps1                       # Revit 2025 + 2026
+./carver/Build-CarverBundle.ps1                       # Revit 2025, 2026 + 2027
 ./carver/Build-CarverBundle.ps1 -SkipBuild            # assemble from existing bin/
 ./carver/Build-CarverBundle.ps1 -RevitVersions 2025,2026,2027
 ```
@@ -115,8 +115,8 @@ Build configurations, for reference:
 | `RhinoInside.Revit.Loader` | `Release-<revit>` (no `-R8` suffix) |
 | `RhinoInside.Revit.Native` | `x64/Release` (C++, version-independent, built once) |
 
-Revit 2025 and 2026 both target `net8.0-windows`. If a future Revit changes the
-TFM, `$TargetFramework` in the build script must become per-version.
+Revit 2025 and 2026 target `net8.0-windows`, Revit 2027 `net10.0-windows`. If a future Revit changes the
+TFM, add it to `$TargetFrameworks` in the build script.
 
 ## Adding a new Revit version
 

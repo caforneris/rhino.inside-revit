@@ -43,14 +43,14 @@
 
 .EXAMPLE
     ./Build-CarverBundle.ps1
-    Builds Revit 2025 + 2026 and writes carver/artifacts/rhinoinside-revit.bundle
+    Builds Revit 2025, 2026 and 2027 and writes carver/artifacts/rhinoinside-revit.bundle
 
 .EXAMPLE
     ./Build-CarverBundle.ps1 -RevitVersions 2025,2026,2027 -SkipBuild
 #>
 [CmdletBinding()]
 param(
-    [string[]] $RevitVersions = @('2025', '2026'),
+    [string[]] $RevitVersions = @('2025', '2026', '2027'),
     [string]   $RhinoVersion  = '8',
     [string]   $OutputPath,
     [switch]   $SkipBuild,
@@ -67,9 +67,8 @@ $RhinoDir   = "R$RhinoVersion"
 if (-not $OutputPath) { $OutputPath = Join-Path $PSScriptRoot 'artifacts' }
 $BundleRoot = Join-Path $OutputPath 'rhinoinside-revit.bundle'
 
-# Both Revit 2025 and 2026 target net8.0-windows (see src/RevitAPI.targets).
-# If a future Revit bumps the TFM, this must become per-version.
-$TargetFramework = 'net8.0-windows'
+# As in src/RevitAPI.targets: Revit 2025 and 2026 run on .NET 8, Revit 2027 on .NET 10.
+$TargetFrameworks = @{ '2025' = 'net8.0-windows'; '2026' = 'net8.0-windows'; '2027' = 'net10.0-windows' }
 
 # Native is C++ and is neither Revit- nor Rhino-version specific, so it is
 # built once and shared by every version folder.
@@ -79,7 +78,9 @@ $AddinFile = Join-Path $SrcRoot 'RhinoInside.Revit.Loader\Properties\RhinoInside
 
 function Get-OutDir {
     param([string] $Project, [string] $Configuration)
-    Join-Path $SrcRoot "$Project\bin\$Configuration\$TargetFramework"
+    $revit = [regex]::Match($Configuration, '20\d\d').Value
+    if (-not $TargetFrameworks[$revit]) { throw "No target framework is listed for Revit $revit." }
+    Join-Path $SrcRoot "$Project\bin\$Configuration\$($TargetFrameworks[$revit])"
 }
 
 function Copy-Required {
@@ -205,7 +206,7 @@ $components = foreach ($revit in $RevitVersions) {
 
 $packageContents = @"
 <?xml version="1.0" encoding="utf-8"?>
-<ApplicationPackage SchemaVersion="1.0" AutodeskProduct="Revit" ProductType="Application" Name="Rhino.Inside.Revit" AppVersion="1.35" Description="Rhino.Inside.Revit - Run Rhino and Grasshopper inside Autodesk Revit" Author="McNeel" ProductCode="{02EFF7F0-4921-4FD3-91F6-A87B6BA9BF74}" UpgradeCode="{02EFF7F0-4921-4FD3-91F6-A87B6BA9BF75}">
+<ApplicationPackage SchemaVersion="1.0" AutodeskProduct="Revit" ProductType="Application" Name="Rhino.Inside.Revit" AppVersion="1.36" Description="Rhino.Inside.Revit - Run Rhino and Grasshopper inside Autodesk Revit" Author="McNeel" ProductCode="{02EFF7F0-4921-4FD3-91F6-A87B6BA9BF74}" UpgradeCode="{02EFF7F0-4921-4FD3-91F6-A87B6BA9BF75}">
 	<CompanyDetails Name="Robert McNeel and Associates" Email="tech@mcneel.com" Url="https://www.rhino3d.com/inside/revit/"/>
 $($components -join "`n")
 </ApplicationPackage>
