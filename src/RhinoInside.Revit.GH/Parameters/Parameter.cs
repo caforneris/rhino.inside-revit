@@ -20,6 +20,8 @@ namespace RhinoInside.Revit.GH.Parameters
 
     public ParameterKey() : base("Parameter", "Parameter", "Contains a collection of Revit parameters", "Params", "Revit") { }
 
+    protected override Types.ParameterKey PreferredCast(object data) => Types.ParameterKey.Cast(data);
+
     public static bool GetDocumentParameter(IGH_Component component, IGH_DataAccess DA, string name, out Types.ParameterKey key)
     {
       if (!component.Params.GetData(DA, name, out key, x => x.IsValid)) return false;
@@ -160,7 +162,7 @@ namespace RhinoInside.Revit.GH.Parameters
     private void RefreshCategoryList(ComboBox categoriesBox, ARDB.CategoryType categoryType)
     {
       var doc = Revit.ActiveUIDocument.Document;
-      var categories = BuiltInCategoryExtension.BuiltInCategories.Where(x => x.AllowsBoundParameters());
+      var categories = BuiltInCategories.Values.Where(BuiltInCategories.AllowsBoundParameters);
 
       if (categoryType != ARDB.CategoryType.Invalid)
       {

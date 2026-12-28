@@ -208,38 +208,55 @@ namespace RhinoInside.Revit
 
     internal static ARUI.Result Shutdown()
     {
-      if (core is null)
-        return ARUI.Result.Failed;
-
-      External.ActivationGate.RemoveGateWindow(MainWindow.Handle);
-      MainWindow.BringToFront();
-
-      // Unload Guests
-      CheckOutGuests();
-
-      Command.EndCommand                        -= EndCommand;
-      Command.BeginCommand                      -= BeginCommand;
-
-      RhinoDoc.EndOpenDocumentInitialViewUpdate -= EndOpenDocumentInitialViewUpdate;
-      RhinoDoc.NewDocument                      -= OnNewDocument;
-
-      RhinoApp.MainLoop                         -= MainLoop;
-
-      ShutdownSettings();
-
-      // Unload RhinoCore
-      try
+      using (ShutdownTrace.Scope("Rhinoceros.Shutdown"))
       {
-        core.Dispose();
-        core = null;
-      }
-      catch (Exception /*e*/)
-      {
-        //Debug.Fail(e.Source, e.Message);
-        return ARUI.Result.Failed;
-      }
+        if (core is null)
+        {
+          ShutdownTrace.Write("Rhinoceros.Shutdown", "core is null - RhinoCore was never created");
+          return ARUI.Result.Failed;
+        }
 
-      return ARUI.Result.Succeeded;
+        // Every step below is isolated. Previously these ran unguarded ahead of the
+        // core.Dispose() try block, so one throwing - CheckOutGuests calling into a
+        // third party Grasshopper guest, say - skipped the disposal entirely and left
+        // Rhino live in a process that was already unwinding.
+        ShutdownTrace.Try("ActivationGate.RemoveGateWindow", () => External.ActivationGate.RemoveGateWindow(MainWindow.Handle));
+        ShutdownTrace.Try("MainWindow.BringToFront", () => MainWindow.BringToFront());
+
+        // Unload Guests
+        ShutdownTrace.Try("CheckOutGuests", CheckOutGuests);
+
+        ShutdownTrace.Try("Unhook Rhino events", () =>
+        {
+          Command.EndCommand                        -= EndCommand;
+          Command.BeginCommand                      -= BeginCommand;
+
+          RhinoDoc.EndOpenDocumentInitialViewUpdate -= EndOpenDocumentInitialViewUpdate;
+          RhinoDoc.NewDocument                      -= OnNewDocument;
+
+          RhinoApp.MainLoop                         -= MainLoop;
+        });
+
+        ShutdownTrace.Try("ShutdownSettings", ShutdownSettings);
+
+        // Unload RhinoCore
+        try
+        {
+          ShutdownTrace.Write("RhinoCore.Dispose", "begin");
+          core.Dispose();
+          core = null;
+          ShutdownTrace.Write("RhinoCore.Dispose", "ok - RhinoCore disposed");
+        }
+        catch (Exception e)
+        {
+          // Previously swallowed outright, which is why neither captured crash left a trace.
+          ShutdownTrace.Fail("RhinoCore.Dispose", e);
+          return ARUI.Result.Failed;
+        }
+
+        ShutdownTrace.NoteCleanExit();
+        return ARUI.Result.Succeeded;
+      }
     }
 
     #region Settings
@@ -489,17 +506,97 @@ namespace RhinoInside.Revit
 
       foreach (var guestInfo in Enumerable.Reverse(guests))
       {
+        var name = guestInfo.Guest?.Name ?? guestInfo.ClassType.Name;
+
         if (guestInfo.Guest is null)
+        {
+          ShutdownTrace.Write("CheckOutGuest", $"{name}: never instantiated - skipped");
           continue;
+        }
 
         if (guestInfo.CheckInResult == GuestResult.Succeeded)
+        {
+          // Upstream condition, unchanged since 2021. It skips check-out for exactly the
+          // guests that checked in successfully, so a guest that came up cleanly is never
+          // torn down before RhinoCore is disposed. Traced rather than flipped: if the
+          // trace shows Grasshopper being skipped here on a crashing exit, that is the
+          // thread to pull.
+          ShutdownTrace.Write("CheckOutGuest", $"{name}: CheckInResult=Succeeded - SKIPPED by upstream condition, not checked out");
           continue;
+        }
 
-        try { guestInfo.Guest.EntryPoint(default, new CheckOutArgs()); guestInfo.CheckInResult = GuestResult.Cancelled; }
-        catch (Exception) { }
+        try
+        {
+          guestInfo.Guest.EntryPoint(default, new CheckOutArgs());
+          guestInfo.CheckInResult = GuestResult.Cancelled;
+          ShutdownTrace.Write("CheckOutGuest", $"{name}: checked out ok");
+        }
+        catch (Exception e)
+        {
+          ShutdownTrace.Fail($"CheckOutGuest {name}", e);
+        }
       }
 
       guests = null;
+    }
+
+    /// <summary>
+    /// Toggles minimized windows into its normal state or normal ones into minimized.
+    /// </summary>
+    /// <returns>Resulting minimized state.</returns>
+    internal static bool? ToggleMinimizedWindows()
+    {
+      var activeWindow = WindowHandle.ActiveWindow;
+      WindowHandle.ActiveWindow = Revit.MainWindow;
+
+      try
+      {
+        switch (MainWindow.WindowStyle)
+        {
+          case ProcessWindowStyle.Hidden: break;
+          case ProcessWindowStyle.Normal: MainWindow.Minimize(true); return true;
+          case ProcessWindowStyle.Maximized: break;
+          case ProcessWindowStyle.Minimized: MainWindow.Minimize(false); return false;
+        }
+
+        if (guests is null)
+          return default;
+
+        var action = default(bool?);
+        foreach (var guestInfo in guests)
+        {
+          if (guestInfo.Guest is null)
+            continue;
+
+          if (guestInfo.CheckInResult != GuestResult.Succeeded)
+            continue;
+
+          try
+          {
+            var guestWindow = guestInfo.Guest.MainWindow;
+            if (guestWindow.IsInvalid)
+              continue;
+
+            switch (guestWindow.WindowStyle)
+            {
+              case ProcessWindowStyle.Hidden: continue;
+              case ProcessWindowStyle.Normal: action ??= true; break;
+              case ProcessWindowStyle.Maximized: continue;
+              case ProcessWindowStyle.Minimized: action ??= false; break;
+            }
+
+            if (action.HasValue)
+              guestWindow.Minimize(action.Value);
+          }
+          catch (Exception) { }
+        }
+
+        return action;
+      }
+      finally
+      {
+        WindowHandle.ActiveWindow = activeWindow;
+      }
     }
     #endregion
 
@@ -644,19 +741,21 @@ namespace RhinoInside.Revit
               switch (result)
               {
                 case ARUI.TaskDialogResult.CommandLink2:
+                  UnitScale.SetModelUnitScale(doc, RevitModelUnitScale, scale: true);
                   doc.ModelAngleToleranceRadians = revitTol.AngleTolerance;
                   doc.ModelDistanceDisplayPrecision = distanceDisplayPrecision;
                   doc.ModelAbsoluteTolerance = UnitScale.Convert(revitTol.VertexTolerance, UnitScale.Internal, RevitModelUnitScale);
-                  UnitScale.SetModelUnitScale(doc, RevitModelUnitScale, scale: true);
                   AdjustViewConstructionPlanes(doc);
+                  doc.ClearUndoRecords(true);
                   break;
 
                 case ARUI.TaskDialogResult.CommandLink3:
+                  UnitScale.SetModelUnitScale(doc, GH.Guest.ModelUnitScale, scale: true);
                   doc.ModelAngleToleranceRadians = revitTol.AngleTolerance;
                   doc.ModelDistanceDisplayPrecision = (int) Arithmetic.Clamp(Grasshopper.CentralSettings.FormatDecimalDigits, 0, 7);
                   doc.ModelAbsoluteTolerance = UnitScale.Convert(revitTol.VertexTolerance, UnitScale.Internal, GH.Guest.ModelUnitScale);
-                  UnitScale.SetModelUnitScale(doc, GH.Guest.ModelUnitScale, scale: true);
                   AdjustViewConstructionPlanes(doc);
+                  doc.ClearUndoRecords(true);
                   break;
 
                 default:
@@ -704,6 +803,7 @@ namespace RhinoInside.Revit
           rhinoDoc.Linetypes.LinetypeScale = 100.0;
 
           AdjustViewConstructionPlanes(rhinoDoc);
+          rhinoDoc.ClearUndoRecords(true);
         }
       }
       finally
@@ -974,9 +1074,14 @@ namespace RhinoInside.Revit
 
     internal static async void ShowAsync()
     {
-      await External.ActivationGate.Yield();
+      var app = await External.ActivationGate.Yield();
 
-      Show();
+      try { Show(); }
+      catch (Exception e)
+      {
+        if (!External.UI.ExternalApplication.InvokeCatchException(app, e, null)) throw;
+        External.UI.ExternalApplication.InvokeReportException(app, e, null);
+      }
     }
 
     internal static async void RunScriptAsync(string script, bool activate)

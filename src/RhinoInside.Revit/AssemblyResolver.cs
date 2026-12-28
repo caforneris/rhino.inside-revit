@@ -92,9 +92,17 @@ namespace RhinoInside.Revit
       var loadedAssembly = args.LoadedAssembly;
       if (loadedAssembly.ReflectionOnly || loadedAssembly.IsDynamic) return;
 
+#if NET
+      if (System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(loadedAssembly) == InternalContext)
+        System.Resources.Extensions.ResourceManager.AssemblyLoaded(loadedAssembly);
+#endif
+
       var assemblyName = loadedAssembly.GetName();
       if (references.TryGetValue(assemblyName.Name, out var location))
-        location.Activate(loadedAssembly);
+      {
+        if (location.Name.FullName == loadedAssembly.FullName)
+          location.Activate(loadedAssembly);
+      }
     }
     #endregion
 
@@ -355,6 +363,56 @@ namespace RhinoInside.Revit
     static void ActivationGate_Enter(object sender, EventArgs e) => ExternalAssembliesOnly = false;
     static void ActivationGate_Exit(object sender, EventArgs e) => ExternalAssembliesOnly = true;
 
+    static readonly MethodInfo AssemblyGetTypesMethod = typeof(Assembly).GetMethod("GetTypes", BindingFlags.Public | BindingFlags.Instance);
+    static readonly MethodInfo AssemblyGetExportedTypes = typeof(Assembly).GetMethod("GetExportedTypes", BindingFlags.Public | BindingFlags.Instance);
+    static readonly MethodInfo AssemblyGetForwardedTypes = typeof(Assembly).GetMethod("GetForwardedTypes", BindingFlags.Public | BindingFlags.Instance);
+
+    private static bool EqualsMethodInfo(MethodInfo x, MethodInfo y)
+    {
+      if (x == y) return true;
+      if (x.Name != y.Name) return false;
+      if (!x.DeclaringType.IsAssignableFrom(y.DeclaringType) && !y.DeclaringType.IsAssignableFrom(x.DeclaringType)) return false;
+
+      return true;
+    }
+
+    static bool IsReflectionOnly()
+    {
+      var trace = new StackTrace(1);
+      var frames = trace.GetFrames();
+
+      var callingAssembly = Assembly.GetCallingAssembly();
+
+      // Skip Calling Assembly
+      int f = 0;
+      for (; f < frames.Length; ++f)
+      {
+        var method = frames[f].GetMethod();
+        if (method is null) continue;
+        var frameAssembly = method.DeclaringType?.Assembly ?? method.Module?.Assembly;
+        if (frameAssembly != callingAssembly)
+          break;
+      }
+
+      // Look for Assembly.GetTypes or similar method.
+      for (; f < frames.Length; ++f)
+      {
+        var method = frames[f].GetMethod();
+        if (method is MethodInfo methodInfo)
+        {
+          var baseDefinition = methodInfo.GetRuntimeBaseDefinition();
+          if (EqualsMethodInfo(baseDefinition, AssemblyGetTypesMethod))
+            return true;
+          if (EqualsMethodInfo(baseDefinition, AssemblyGetExportedTypes))
+            return true;
+          if (EqualsMethodInfo(baseDefinition, AssemblyGetForwardedTypes))
+            return true;
+        }
+      }
+
+      return false;
+    }
+
     static Assembly ExternalContextResolving(System.Runtime.Loader.AssemblyLoadContext loadContext, AssemblyName assemblyName)
     {
       // Resolve this Assembly
@@ -368,15 +426,18 @@ namespace RhinoInside.Revit
       if (ExternalAssembliesOnly && !IsExternalReference(assemblyName))
         return default;
 
-      var internalAssembliesOnly = ExternalAssembliesOnly;
+      if (ExternalAssembliesOnly && IsReflectionOnly())
+        return default;
+
+      var externalAssembliesOnly = ExternalAssembliesOnly;
       try
       {
-        internalAssembliesOnly = false;
+        ExternalAssembliesOnly = false;
         return InternalContext.ResolveAssembly(assemblyName);
       }
       finally
       {
-        ExternalAssembliesOnly = internalAssembliesOnly;
+        ExternalAssembliesOnly = externalAssembliesOnly;
       }
     }
     #endregion

@@ -37,19 +37,24 @@
 .PARAMETER SkipBuild
     Assemble the bundle from existing bin/ output without invoking a build.
 
+.PARAMETER NoSymbols
+    Leave the .pdb files out of the payload. They ship by default so a crash
+    dump can be resolved to file and line -- see the symbols note below.
+
 .EXAMPLE
     ./Build-CarverBundle.ps1
-    Builds Revit 2025 + 2026 and writes carver/artifacts/rhinoinside-revit.bundle
+    Builds Revit 2025, 2026 and 2027 and writes carver/artifacts/rhinoinside-revit.bundle
 
 .EXAMPLE
     ./Build-CarverBundle.ps1 -RevitVersions 2025,2026,2027 -SkipBuild
 #>
 [CmdletBinding()]
 param(
-    [string[]] $RevitVersions = @('2025', '2026'),
+    [string[]] $RevitVersions = @('2025', '2026', '2027'),
     [string]   $RhinoVersion  = '8',
     [string]   $OutputPath,
-    [switch]   $SkipBuild
+    [switch]   $SkipBuild,
+    [switch]   $NoSymbols
 )
 
 $ErrorActionPreference = 'Stop'
@@ -62,9 +67,8 @@ $RhinoDir   = "R$RhinoVersion"
 if (-not $OutputPath) { $OutputPath = Join-Path $PSScriptRoot 'artifacts' }
 $BundleRoot = Join-Path $OutputPath 'rhinoinside-revit.bundle'
 
-# Both Revit 2025 and 2026 target net8.0-windows (see src/RevitAPI.targets).
-# If a future Revit bumps the TFM, this must become per-version.
-$TargetFramework = 'net8.0-windows'
+# As in src/RevitAPI.targets: Revit 2025 and 2026 run on .NET 8, Revit 2027 on .NET 10.
+$TargetFrameworks = @{ '2025' = 'net8.0-windows'; '2026' = 'net8.0-windows'; '2027' = 'net10.0-windows' }
 
 # Native is C++ and is neither Revit- nor Rhino-version specific, so it is
 # built once and shared by every version folder.
@@ -74,7 +78,9 @@ $AddinFile = Join-Path $SrcRoot 'RhinoInside.Revit.Loader\Properties\RhinoInside
 
 function Get-OutDir {
     param([string] $Project, [string] $Configuration)
-    Join-Path $SrcRoot "$Project\bin\$Configuration\$TargetFramework"
+    $revit = [regex]::Match($Configuration, '20\d\d').Value
+    if (-not $TargetFrameworks[$revit]) { throw "No target framework is listed for Revit $revit." }
+    Join-Path $SrcRoot "$Project\bin\$Configuration\$($TargetFrameworks[$revit])"
 }
 
 function Copy-Required {
@@ -90,10 +96,19 @@ if (-not $SkipBuild) {
     foreach ($revit in $RevitVersions) {
         Write-Host "Building Revit $revit ..." -ForegroundColor Cyan
 
-        # Managed payload projects use the -R8 configuration suffix; the Loader
-        # does not (see each .csproj <Configurations>).
-        & dotnet build $Solution -c "Release-$revit-$RhinoDir" -v minimal
-        if ($LASTEXITCODE -ne 0) { throw "Build failed for Release-$revit-$RhinoDir" }
+        # Build the managed payload projects directly rather than the solution.
+        # The solution configurations are named "Release-R8|<revit>" and map to
+        # the per-project "Release-<revit>-R8" configurations, so passing the
+        # project name to the solution fails with MSB4126. The solution config
+        # also includes RhinoInside.Revit.Native (C++), which the dotnet CLI
+        # cannot build; the script takes that DLL prebuilt from bin\x64\Release.
+        # AddIn and GH reference RhinoInside.Revit and RhinoInside.Revit.External,
+        # so those two builds cover the whole managed payload.
+        foreach ($project in @('RhinoInside.Revit.AddIn', 'RhinoInside.Revit.GH')) {
+            & dotnet build (Join-Path $SrcRoot "$project\$project.csproj") `
+                -c "Release-$revit-$RhinoDir" -v minimal
+            if ($LASTEXITCODE -ne 0) { throw "Build failed for $project Release-$revit-$RhinoDir" }
+        }
 
         & dotnet build (Join-Path $SrcRoot 'RhinoInside.Revit.Loader\RhinoInside.Revit.Loader.csproj') `
             -c "Release-$revit" -v minimal
@@ -143,6 +158,38 @@ foreach ($revit in $RevitVersions) {
     Copy-Required (Join-Path $ghOut 'RhinoInside.Revit.GH.gha') $payloadDir
     Copy-Required $NativeDll $payloadDir
     Copy-Required $Manifest  $payloadDir
+
+    # Stage 3: symbols. Release builds set <DebugType>full</DebugType>
+    # (src/Directory.Build.props), so these are real Windows PDBs.
+    #
+    # SOS names the faulting managed method from assembly metadata alone, but
+    # only a PDB turns that into a file and line number -- and only if the PDB
+    # is findable when the dump is opened. Shipping them beside the payload
+    # means a dump stays readable after the build tree is cleaned or the
+    # bundle is copied to another machine. Omit with -NoSymbols for a release
+    # where the extra ~15 MB matters.
+    if (-not $NoSymbols) {
+        foreach ($pdb in @(
+            (Join-Path $loaderOut 'RhinoInside.Revit.Loader.pdb')
+        )) {
+            if (Test-Path $pdb) { Copy-Item -Path $pdb -Destination $versionDir -Force }
+        }
+
+        foreach ($name in @(
+            'RhinoInside.Revit.AddIn',
+            'RhinoInside.Revit',
+            'RhinoInside.Revit.External'
+        )) {
+            $pdb = Join-Path $addInOut "$name.pdb"
+            if (Test-Path $pdb) { Copy-Item -Path $pdb -Destination $payloadDir -Force }
+        }
+
+        $ghPdb = Join-Path $ghOut 'RhinoInside.Revit.GH.pdb'
+        if (Test-Path $ghPdb) { Copy-Item -Path $ghPdb -Destination $payloadDir -Force }
+
+        $nativePdb = [IO.Path]::ChangeExtension($NativeDll, '.pdb')
+        if (Test-Path $nativePdb) { Copy-Item -Path $nativePdb -Destination $payloadDir -Force }
+    }
 }
 
 # ------------------------------------------------ PackageContents.xml ------
@@ -159,7 +206,7 @@ $components = foreach ($revit in $RevitVersions) {
 
 $packageContents = @"
 <?xml version="1.0" encoding="utf-8"?>
-<ApplicationPackage SchemaVersion="1.0" AutodeskProduct="Revit" ProductType="Application" Name="Rhino.Inside.Revit" AppVersion="1.35" Description="Rhino.Inside.Revit - Run Rhino and Grasshopper inside Autodesk Revit" Author="McNeel" ProductCode="{02EFF7F0-4921-4FD3-91F6-A87B6BA9BF74}" UpgradeCode="{02EFF7F0-4921-4FD3-91F6-A87B6BA9BF75}">
+<ApplicationPackage SchemaVersion="1.0" AutodeskProduct="Revit" ProductType="Application" Name="Rhino.Inside.Revit" AppVersion="1.36" Description="Rhino.Inside.Revit - Run Rhino and Grasshopper inside Autodesk Revit" Author="McNeel" ProductCode="{02EFF7F0-4921-4FD3-91F6-A87B6BA9BF74}" UpgradeCode="{02EFF7F0-4921-4FD3-91F6-A87B6BA9BF75}">
 	<CompanyDetails Name="Robert McNeel and Associates" Email="tech@mcneel.com" Url="https://www.rhino3d.com/inside/revit/"/>
 $($components -join "`n")
 </ApplicationPackage>

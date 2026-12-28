@@ -7,20 +7,16 @@ using ARDB = Autodesk.Revit.DB;
 
 namespace RhinoInside.Revit.GH.Components.Site
 {
+  using External.DB;
+  using External.DB.Extensions;
+
+  [ComponentVersion(introduced: "1.0", updated:"1.36")]
   public class QueryProjectLocations : ElementCollectorComponent
   {
     public override Guid ComponentGuid => new Guid("62641279-D4CE-4F93-8430-BD342BE123AB");
     public override GH_Exposure Exposure => GH_Exposure.primary;
     protected override string IconTag => "⌖";
     protected override ARDB.ElementFilter ElementFilter => new ARDB.ElementClassFilter(typeof(ARDB.ProjectLocation));
-
-    #region UI
-    protected override void AppendAdditionalComponentMenuItems(ToolStripDropDown menu)
-    {
-      base.AppendAdditionalComponentMenuItems(menu);
-      menu.AppendPostableCommand(Autodesk.Revit.UI.PostableCommand.Location, "Open Location…");
-    }
-    #endregion
 
     public QueryProjectLocations() : base
     (
@@ -35,9 +31,9 @@ namespace RhinoInside.Revit.GH.Components.Site
     protected override ParamDefinition[] Inputs => inputs;
     static readonly ParamDefinition[] inputs =
     {
-      new ParamDefinition(new Parameters.Document(), ParamRelevance.Occasional),
+      new ParamDefinition(Parameters.ElementSource.QuerySource(), ParamRelevance.Occasional),
       ParamDefinition.Create<Param_String>("Name", "N", "Shared site name", optional: true),
-      ParamDefinition.Create<Parameters.ElementFilter>("Filter", "F", "Filter", GH_ParamAccess.item, optional: true, relevance: ParamRelevance.Primary),
+      ParamDefinition.Create<Parameters.ElementFilter>("Filter", "F", "Filter", optional: true, relevance: ParamRelevance.Secondary),
     };
 
     protected override ParamDefinition[] Outputs => outputs;
@@ -48,32 +44,36 @@ namespace RhinoInside.Revit.GH.Components.Site
 
     protected override void TrySolveInstance(IGH_DataAccess DA)
     {
-      if (!Parameters.Document.GetDataOrDefault(this, DA, "Document", out var doc))
-        return;
-
+      if (!Parameters.ElementSource.GetElementSourceOrCurrent(this, DA, out var source)) return;
       if (!Params.TryGetData(DA, "Name", out string name)) return;
       if (!Params.TryGetData(DA, "Filter", out ARDB.ElementFilter filter, x => x.IsValidObject)) return;
+      if (source.SourceDocument.Value.IsFamilyDocument) return;
 
-      using (var collector = new ARDB.FilteredElementCollector(doc))
-      {
-        var sitesCollector = collector.WherePasses(ElementFilter);
+      var sites = source.SourceDocument.Value.ProjectLocations.Cast<ARDB.ProjectLocation>();
 
-        if (filter is object)
-          sitesCollector = sitesCollector.WherePasses(filter);
+      if (filter is object)
+        sites = sites.WherePasses(filter, source.SourceInstance.Value);
 
-        var sites = collector.Cast<ARDB.ProjectLocation>();
+      if (name is object)
+        sites = sites.Where(x => x.Name.IsSymbolNameLike(name));
 
-        if (name is object)
-          sites = sites.Where(x => x.Name.IsSymbolNameLike(name));
-
-        DA.SetDataList
-        (
-          "Shared Sites",
-          sites.
-          Select(x => new Types.ProjectLocation(x)).
-          TakeWhileIsNotEscapeKeyDown(this)
-        );
-      }
+      DA.SetDataList
+      (
+        "Shared Sites",
+        sites.
+        OrderBy(x => x.Id.ToValue()).
+        Cast<Types.ProjectLocation>().
+        FromSource(source).
+        TakeWhileNotAborted(AbortToken)
+      );
     }
+
+    #region UI
+    protected override void AppendAdditionalComponentMenuItems(ToolStripDropDown menu)
+    {
+      base.AppendAdditionalComponentMenuItems(menu);
+      menu.AppendPostableCommand(Autodesk.Revit.UI.PostableCommand.Location, "Open Location…");
+    }
+    #endregion
   }
 }

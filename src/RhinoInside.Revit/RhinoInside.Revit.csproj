@@ -19,7 +19,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RhinoInside.Revit.External\RhinoInside.Revit.External.csproj" />
-    <ProjectReference Include="..\RhinoInside.Revit.Native\RhinoInside.Revit.Native.vcxproj" />
+    <!-- The dotnet CLI has no C++ targets. carver/Build-CarverBundle.ps1 uses it, with the native DLL built beforehand. -->
+    <ProjectReference Include="..\RhinoInside.Revit.Native\RhinoInside.Revit.Native.vcxproj" Condition="Exists('$(VCTargetsPath)\Microsoft.Cpp.Default.props')" />
   </ItemGroup>
 
   <PropertyGroup>

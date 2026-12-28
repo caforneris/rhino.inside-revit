@@ -144,4 +144,22 @@ namespace RhinoInside.Revit.GH
       return version is object;
     }
   }
+
+  internal readonly struct AbortToken
+  {
+    private class TokenSource
+    {
+      public bool Aborted = false;
+      public readonly Func<bool> Lambda;
+
+      public TokenSource(Func<bool> lambda) => Lambda = lambda;
+      public bool IsAbortedRequested => Aborted || (Aborted |= Lambda());
+    }
+
+    readonly TokenSource Source;
+    internal AbortToken(Func<bool> lambda) => Source = lambda is object ? new TokenSource(lambda) : null;
+
+    public readonly bool CanBeAborted => Source is object;
+    public readonly bool IsAbortedRequested => CanBeAborted && Source.IsAbortedRequested;
+  }
 }

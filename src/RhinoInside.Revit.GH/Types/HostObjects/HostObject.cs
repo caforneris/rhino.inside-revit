@@ -1,12 +1,14 @@
 using System;
-using System.Linq;
 using System.Collections.Generic;
+using System.Linq;
 using Rhino.Geometry;
+using Rhino.Geometry.Intersect;
 using ARDB = Autodesk.Revit.DB;
 
 namespace RhinoInside.Revit.GH.Types
 {
   using Convert.Geometry;
+  using External.DB;
   using External.DB.Extensions;
 
   [Kernel.Attributes.Name("Host")]
@@ -20,6 +22,12 @@ namespace RhinoInside.Revit.GH.Types
 
     public HostObject() { }
     protected internal HostObject(ARDB.HostObject host) : base(host) { }
+
+    public new HostObjectType Type
+    {
+      get => (HostObjectType) base.Type;
+      set => base.Type = value;
+    }
 
     public override Plane Location
     {
@@ -82,80 +90,155 @@ namespace RhinoInside.Revit.GH.Types
       }
     }
 
-    internal bool SetSlabShape(IList<Point3d> points, IList<Line> creases, out IList<Point3d> skipedPoints, out IList<Line> skipedCreases)
+    public virtual Plane SketchPlane
+    {
+      get => Location;
+    }
+
+    internal bool SetSketchPlane(Plane plane)
     {
       if (Value is ARDB.HostObject host)
       {
-        InvalidateGraphics();
+        var modified = false;
+        var normal = plane.Normal;
+        var vertical = normal.EpsilonEquals(Vector3d.ZAxis, Rhino.RhinoMath.ZeroTolerance);
+        var horizontal = Math.Abs(normal * Vector3d.ZAxis) < Rhino.RhinoMath.ZeroTolerance;
 
-        skipedPoints = new List<Point3d>();
-        skipedCreases = new List<Line>();
+        if (vertical == Value is ARDB.Wall)
+          return false;
 
-        var shape = host.GetSlabShapeEditor();
-        using (shape as IDisposable) // ARDB.SlabShapeEditor is IDisposable since Revit 2023
+        if (Value is ARDB.Wall wallElement && !horizontal)
         {
-          shape.ResetSlabShape();
-          shape.Enable();
-          host.Document.Regenerate();
-
-          var bbox = BoundingBox;
-          var elevation = GeometryEncoder.ToInternalLength(bbox.Max.Z);
-
-          var vertices = new Dictionary<Point3d, ARDB.SlabShapeVertex>(shape.SlabShapeVertices.Size + (points?.Count ?? 0) + (creases?.Count ?? 0));
-          ARDB.SlabShapeVertex AddVertex(Point3d point)
-          {
-            var x = GeometryEncoder.ToInternalLength(point.X);
-            var y = GeometryEncoder.ToInternalLength(point.Y);
-            var z = GeometryEncoder.ToInternalLength(point.Z);
-
-            var xyz = new Point3d(x, y, z);
-            if (!vertices.TryGetValue(xyz, out var vertex))
-            {
-              try
-              {
-                if ((vertex = shape.AddPoint(new ARDB.XYZ(x, y, elevation))) is object)
-                  vertices.Add(xyz, vertex);
-              }
-              catch { }
-            }
-
-            return vertex?.VertexType == ARDB.SlabShapeVertexType.Invalid ? null : vertex;
-          }
-
-          if (points is object)
-          {
-            foreach (var point in points)
-            {
-              if (AddVertex(point) is null)
-                skipedPoints.Add(point);
-            }
-          }
-
-          if (creases is object)
-          {
-            foreach (var crease in creases)
-            {
-              if (crease.IsValid)
-              {
-                try
-                {
-                  var from = AddVertex(crease.From);
-                  var to = AddVertex(crease.To);
-                  if (from is null || to is null || shape.AddSplitLine(from, to) is null)
-                    skipedCreases.Add(crease);
-                }
-                catch { skipedCreases.Add(crease); }
-              }
-              else skipedCreases.Add(crease);
-            }
-          }
-
-          var bottomUpVertices = vertices.OrderBy(x => x.Key.Z);
-          foreach (var vertex in bottomUpVertices)
-            shape.ModifySubElement(vertex.Value, vertex.Key.Z - elevation);
+#if REVIT_2021
+          if(wallElement.get_Parameter(ARDB.BuiltInParameter.WALL_CROSS_SECTION).AsEnum<ARDB.WallCrossSection>() == ARDB.WallCrossSection.Tapered)
+#endif
+            return false;
         }
 
-        return true;
+        if (host.Location is ARDB.LocationCurve locationCurve && locationCurve.Curve is ARDB.Line locationLine)
+        {
+          if (Intersection.PlanePlane(Level.Location, plane, out var line))
+          {
+            using (var scope = Document.CommitScope())
+            {
+              var pinned = host.Pinned;
+              var mid0 = locationLine.Evaluate(0.5, normalized: true);
+              var mid1 = line.ClosestPoint(mid0.ToPoint3d(), false).ToXYZ();
+              if (!mid0.AlmostEqualPoints(mid1))
+              {
+                host.Pinned = false;
+                modified = locationCurve.Move(mid1 - mid0);
+              }
+
+              var angle0 = Vector3d.VectorAngle(Vector3d.XAxis, locationLine.Direction.ToVector3d(), Vector3d.ZAxis);
+              var angle1 = Vector3d.VectorAngle(Vector3d.XAxis, line.Direction, Vector3d.ZAxis);
+              var angle = angle1 - angle0;
+              if (Math.Abs(angle) > GeometryTolerance.Internal.DefaultTolerance)
+              {
+                host.Pinned = false;
+                using (var axis = ARDB.Line.CreateUnbound(mid1, UnitXYZ.BasisZ))
+                  modified = locationCurve.Rotate(axis, angle);
+              }
+
+              if (this is Wall wall)
+              {
+                var orientation = new Vector3d(normal.X, normal.Y, 0.0); orientation.Unitize();
+                var direction = new Vector3d(orientation.Y, -orientation.X, 0.0); direction.Unitize();
+                var slantAngle = -Math.Atan2(-direction * Vector3d.CrossProduct(orientation, normal), orientation * normal);
+                if (Math.Abs(wall.SlantAngle - slantAngle) > GeometryTolerance.Internal.DefaultTolerance)
+                {
+                  wall.SlantAngle = slantAngle;
+                  modified = true;
+                }
+              }
+
+              if (modified)
+              {
+                if (host.Pinned != pinned) host.Pinned = pinned;
+                scope.Commit();
+                InvalidateGraphics();
+              }
+            }
+          }
+        }
+        else if (host.Location is ARDB.Location location && vertical)
+        {
+          using (var scope = Document.CommitScope())
+          {
+            var pinned = host.Pinned;
+            var source = SketchPlane.Origin.ToXYZ();
+            var target = plane.Origin.ToXYZ();
+
+            if (!source.AlmostEqualPoints(target))
+            {
+              host.Pinned = false;
+              modified = location.Move(target - source);
+            }
+
+            if (modified)
+            {
+              if (host.Pinned != pinned) host.Pinned = pinned;
+              scope.Commit();
+              InvalidateGraphics();
+            }
+          }
+        }
+
+        if (modified)
+          InvalidateGraphics();
+      }
+
+      return true;
+    }
+
+    internal bool SetProfile(IList<Curve> boundaries, Vector3d normal)
+    {
+      if (Value?.GetSketch() is ARDB.Sketch sketch)
+      {
+        using (var scope = Document.CommitScope())
+        {
+          if (Sketch.SetProfile(sketch, boundaries, normal))
+          {
+            InvalidateGraphics();
+            scope.Commit();
+            return true;
+          }
+        }
+      }
+
+      return false;
+    }
+
+    internal bool SetSlabShape
+    (
+      IList<Curve> boundary2d,
+      IList<Curve> boundary3d,
+      IList<Point3d> points,
+      IList<Line> creases,
+      out IList<Point3d> skipedPoints,
+      out IList<Line> skipedCreases,
+      AbortToken token = default
+    )
+    {
+      using (var editor = new SlabEditScope(this))
+      {
+        if (editor.IsAvailable)
+        {
+          using (var scope = Document.CommitScope())
+          {
+            editor.ResetSlabShape();
+            if (editor.Enable())
+            {
+              Document.Regenerate();
+              if (editor.SetSlabShape(boundary2d, boundary3d, points, creases, out skipedPoints, out skipedCreases, token))
+              {
+                InvalidateGraphics();
+                scope.Commit();
+                return true;
+              }
+            }
+          }
+        }
       }
 
       skipedPoints = default;

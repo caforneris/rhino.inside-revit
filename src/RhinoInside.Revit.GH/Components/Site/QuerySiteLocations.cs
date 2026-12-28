@@ -7,6 +7,10 @@ using ARDB = Autodesk.Revit.DB;
 
 namespace RhinoInside.Revit.GH.Components.Site
 {
+  using External.DB;
+  using External.DB.Extensions;
+
+  [ComponentVersion(introduced: "1.0", updated: "1.36")]
   public class QuerySiteLocations : ElementCollectorComponent
   {
     public override Guid ComponentGuid => new Guid("9C352309-F20B-4C9B-AF46-3783D1106CDF");
@@ -36,9 +40,9 @@ namespace RhinoInside.Revit.GH.Components.Site
     protected override ParamDefinition[] Inputs => inputs;
     static readonly ParamDefinition[] inputs =
     {
-      new ParamDefinition(new Parameters.Document(), ParamRelevance.Occasional),
+      new ParamDefinition(Parameters.ElementSource.QuerySource(), ParamRelevance.Occasional),
       ParamDefinition.Create<Param_String>("Name", "N", "Site location name", optional: true),
-      ParamDefinition.Create<Parameters.ElementFilter>("Filter", "F", "Filter", GH_ParamAccess.item, optional: true, relevance: ParamRelevance.Primary),
+      ParamDefinition.Create<Parameters.ElementFilter>("Filter", "F", "Filter", GH_ParamAccess.item, optional: true, relevance: ParamRelevance.Secondary),
     };
 
     protected override ParamDefinition[] Outputs => outputs;
@@ -49,32 +53,30 @@ namespace RhinoInside.Revit.GH.Components.Site
 
     protected override void TrySolveInstance(IGH_DataAccess DA)
     {
-      if (!Parameters.Document.GetDataOrDefault(this, DA, "Document", out var doc))
-        return;
-
+      if (!Parameters.ElementSource.GetElementSourceOrCurrent(this, DA, out var source)) return;
       if (!Params.TryGetData(DA, "Name", out string name)) return;
       if (!Params.TryGetData(DA, "Filter", out ARDB.ElementFilter filter, x => x.IsValidObject)) return;
+      if (source.SourceDocument.Value.IsFamilyDocument) return;
 
-      using (var collector = new ARDB.FilteredElementCollector(doc))
-      {
-        var locationsCollector = collector.WherePasses(ElementFilter);
+      var locations = source.SourceDocument.Value.ProjectLocations.Cast<ARDB.ProjectLocation>().
+        Select(x => x.Document.GetElement(x.GetTypeId()) as ARDB.SiteLocation).
+        Distinct();
 
-        if (filter is object)
-          locationsCollector = locationsCollector.WherePasses(filter);
+      if (filter is object)
+        locations = locations.WherePasses(filter, source.SourceInstance.Value);
 
-        var locations = collector.Cast<ARDB.SiteLocation>();
+      if (name is object)
+        locations = locations.Where(x => x.Name.IsSymbolNameLike(name));
 
-        if (name is object)
-          locations = locations.Where(x => x.Name.IsSymbolNameLike(name));
-
-        DA.SetDataList
-        (
-          "Site Locations",
-          locations.
-          Select(x => new Types.SiteLocation(x)).
-          TakeWhileIsNotEscapeKeyDown(this)
-        );
-      }
+      DA.SetDataList
+      (
+        "Site Locations",
+        locations.
+        OrderBy(x => x.Id.ToValue()).
+        Cast<Types.SiteLocation>().
+        FromSource(source).
+        TakeWhileNotAborted(AbortToken)
+      );
     }
   }
 }

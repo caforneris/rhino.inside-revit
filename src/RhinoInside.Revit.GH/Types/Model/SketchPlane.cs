@@ -19,25 +19,6 @@ namespace RhinoInside.Revit.GH.Types
     public SketchPlane() : base() { }
     public SketchPlane(ARDB.SketchPlane sketchPlane) : base(sketchPlane) { }
 
-    public override bool CastFrom(object source)
-    {
-      var value = source;
-
-      if (source is IGH_Goo goo)
-        value = goo.ScriptVariable();
-
-      if (value is ARDB.View view)
-        return SetValue(view.SketchPlane);
-
-      if (value is ARDB.CurveElement curveElement)
-        return SetValue(curveElement.SketchPlane);
-
-      if (value is ARDB.DatumPlane datum)
-        return SetValue(datum.GetSketchPlane());
-
-      return base.CastFrom(source);
-    }
-
     public override BoundingBox GetBoundingBox(Transform xform)
     {
       var location = Location;
@@ -84,7 +65,6 @@ namespace RhinoInside.Revit.GH.Types
     protected override Type ValueType => typeof(ARDB_SketchPlaneGrid);
     public new ARDB_SketchPlaneGrid Value => base.Value as ARDB_SketchPlaneGrid;
 
-    protected override bool SetValue(ARDB_SketchPlaneGrid element) => IsValidElement(element) && base.SetValue(element);
     public static new bool IsValidElement(ARDB_SketchPlaneGrid element)
     {
       return element.GetType() == typeof(ARDB_SketchPlaneGrid) &&
@@ -96,19 +76,6 @@ namespace RhinoInside.Revit.GH.Types
     {
       if (!IsValidElement(grid))
         throw new ArgumentException("Invalid Element", nameof(grid));
-    }
-
-    public override bool CastFrom(object source)
-    {
-      var value = source;
-
-      if (source is IGH_Goo goo)
-        value = goo.ScriptVariable();
-
-      if (value is ARDB.View view)
-        return SetValue(view.Document.GetElement(view.GetSketchGridId()));
-
-      return base.CastFrom(source);
     }
 
     public override BoundingBox GetBoundingBox(Transform xform)

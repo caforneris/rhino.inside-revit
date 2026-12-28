@@ -336,8 +336,16 @@ namespace RhinoInside.Revit.GH.Types
           {
             if (UnderlyingEnumType.GetCustomAttribute<FlagsAttribute>() is object)
             {
-              // TODO: Translate result using GetNammedValues.
-              return ScriptVariable().ToString();
+              var texts = new List<string>();
+              for (int i = 0; i < 32; ++i)
+              {
+                var value = Value & 1 << i;
+                if (0 == (value)) continue;
+                try { texts.Add(GetNamedValues(GetType())[value]); }
+                catch (KeyNotFoundException) { return $"#{Value:D}"; }
+              }
+
+              return string.Join(" | ", texts);
             }
             else
             {
@@ -574,13 +582,9 @@ namespace RhinoInside.Revit.GH.Parameters
 {
   using Kernel.Attributes;
 
-  public class Param_Enum<T> : GH_PersistentParam<T>, IGH_ObjectProxy
+  public sealed class Param_Enum<T> : GH_PersistentParam<T>, IGH_ObjectProxy
     where T : class, IGH_Goo, Types.IGH_Enumerate, new()
   {
-    protected Param_Enum(string name, string abbreviation, string description, string category, string subcategory) :
-      base(name, abbreviation, description, category, subcategory)
-    { }
-
     static readonly Guid GenericDataParamComponentGuid = new Guid("{8EC86459-BF01-4409-BAEE-174D0D2B13D0}");
     protected override Bitmap Icon => (Bitmap) Properties.Resources.ResourceManager.GetObject(typeof(T).Name) ??                    // try type name first
                                       (Bitmap) Properties.Resources.ResourceManager.GetObject(typeof(T).Name + "_ValueList") ??     // try with _ValueList e.g. WallFunction_ValueList
@@ -703,7 +707,8 @@ namespace RhinoInside.Revit.GH.Parameters
       if(Exposure != GH_Exposure.hidden)
         Menu_AppendExtractParameter(menu);
 
-      Menu_AppendItem(menu, "Expose picker", Menu_ExposePicker, SourceCount == 0);
+      if (!typeof(Types.IGH_Flags).IsAssignableFrom(typeof(T)))
+        Menu_AppendItem(menu, "Expose picker", Menu_ExposePicker, SourceCount == 0);
     }
 
     private void ListBox_SelectedIndexChanged(object sender, EventArgs e)
@@ -753,7 +758,7 @@ namespace RhinoInside.Revit.GH.Parameters
       }
     }
 
-    protected virtual IGH_ActiveObject CreatePickerObject()
+    IGH_ActiveObject CreatePickerObject()
     {
       if (Types.GH_Enumerate.CreatePickerObject<T>() is IGH_ActiveObject picker)
         return picker;
@@ -777,7 +782,7 @@ namespace RhinoInside.Revit.GH.Parameters
         {
           case Enum e:    list.ListItems.Add(new Grasshopper.Kernel.Special.GH_ValueListItem(value.Text, $"{System.Convert.ToInt32(e)}")); break;
           case int i:     list.ListItems.Add(new Grasshopper.Kernel.Special.GH_ValueListItem(value.Text, $"{i}")); break;
-          case double d:  list.ListItems.Add(new Grasshopper.Kernel.Special.GH_ValueListItem(value.Text, $"{d}")); break;
+          case double d:  list.ListItems.Add(new Grasshopper.Kernel.Special.GH_ValueListItem(value.Text, d.ToString("R", CultureInfo.InvariantCulture))); break;
           case string s:  list.ListItems.Add(new Grasshopper.Kernel.Special.GH_ValueListItem(value.Text, $"\"{s}\"")); break;
         }
       }
@@ -785,7 +790,7 @@ namespace RhinoInside.Revit.GH.Parameters
       return list;
     }
 
-    protected void Menu_ExposePicker(object sender, EventArgs e)
+    void Menu_ExposePicker(object sender, EventArgs e)
     {
       if (sender is ToolStripMenuItem)
       {
@@ -813,7 +818,7 @@ namespace RhinoInside.Revit.GH.Parameters
     IGH_InstanceDescription IGH_ObjectProxy.Desc => this;
     GH_Exposure IGH_ObjectProxy.Exposure { get; set; } = exposure;
 
-    protected virtual IGH_DocumentObject CreateInstance() => new Param_Enum<T>();
+    IGH_DocumentObject CreateInstance() => new Param_Enum<T>();
     IGH_DocumentObject IGH_ObjectProxy.CreateInstance() => CreateInstance();
     IGH_ObjectProxy IGH_ObjectProxy.DuplicateProxy() => (IGH_ObjectProxy) MemberwiseClone();
     #endregion

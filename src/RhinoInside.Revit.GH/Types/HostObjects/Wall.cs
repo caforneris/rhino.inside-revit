@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using Grasshopper.Kernel;
 using Rhino.Geometry;
 using ARDB = Autodesk.Revit.DB;
 using ERDB = RhinoInside.Revit.External.DB;
@@ -28,10 +26,10 @@ namespace RhinoInside.Revit.GH.Types
     {
       get
       {
-        if (Value?.Location is ARDB.LocationCurve curveLocation)
+        if (Value?.Location is ARDB.LocationCurve locationCurve && locationCurve.Curve is ARDB.Curve curve)
         {
-          var start = curveLocation.Curve.Evaluate(0.0, normalized: true).ToPoint3d();
-          var end = curveLocation.Curve.Evaluate(1.0, normalized: true).ToPoint3d();
+          var start = curve.GetEndPoint(CurveEnd.Start).ToPoint3d();
+          var end = curve.GetEndPoint(CurveEnd.End).ToPoint3d();
           var axis = end - start;
           var origin = start + (axis * 0.5);
           var perp = axis.RightDirection(GeometryDecoder.Tolerance.DefaultTolerance);
@@ -43,6 +41,109 @@ namespace RhinoInside.Revit.GH.Types
     }
 
     public override Vector3d FacingOrientation => Value?.Flipped == true ? -Location.YAxis : Location.YAxis;
+
+    public double SlantAngle
+    {
+      get
+      {
+        if (Value is ARDB.Wall wall)
+        {
+#if REVIT_2021
+          switch (wall.get_Parameter(ARDB.BuiltInParameter.WALL_CROSS_SECTION).AsEnum<ARDB.WallCrossSection>())
+          {
+            case ARDB.WallCrossSection.Vertical: return 0.0;
+            case ARDB.WallCrossSection.SingleSlanted: return wall.get_Parameter(ARDB.BuiltInParameter.WALL_SINGLE_SLANT_ANGLE_FROM_VERTICAL).AsDouble();
+            case ARDB.WallCrossSection.Tapered: return 0.0;
+          }
+#else
+          return 0.0;
+#endif
+        }
+
+        return double.NaN;
+      }
+      set
+      {
+#if REVIT_2021
+        if (Value is ARDB.Wall wall)
+        {
+          wall.get_Parameter(ARDB.BuiltInParameter.WALL_CROSS_SECTION).Update((int) ARDB.WallCrossSection.SingleSlanted);
+          wall.get_Parameter(ARDB.BuiltInParameter.WALL_SINGLE_SLANT_ANGLE_FROM_VERTICAL).Update(value);
+        }
+#endif
+      }
+    }
+
+    public double TapperInteriorAngle
+    {
+      get
+      {
+        if (Value is ARDB.Wall wall)
+        {
+#if REVIT_2021
+          switch (wall.get_Parameter(ARDB.BuiltInParameter.WALL_CROSS_SECTION).AsEnum<ARDB.WallCrossSection>())
+          {
+            case ARDB.WallCrossSection.Vertical: return 0.0;
+            case ARDB.WallCrossSection.SingleSlanted: return wall.get_Parameter(ARDB.BuiltInParameter.WALL_SINGLE_SLANT_ANGLE_FROM_VERTICAL).AsDouble();
+#if REVIT_2022
+            case ARDB.WallCrossSection.Tapered: return wall.get_Parameter(ARDB.BuiltInParameter.WALL_TAPERED_INTERIOR_INWARD_ANGLE).AsDouble();
+#endif
+          }
+#else
+          return 0.0;
+#endif
+        }
+
+        return double.NaN;
+      }
+      set
+      {
+#if REVIT_2021
+        if (Value is ARDB.Wall wall)
+        {
+          wall.get_Parameter(ARDB.BuiltInParameter.WALL_CROSS_SECTION).Update((int) ARDB.WallCrossSection.Tapered);
+#if REVIT_2022
+          wall.get_Parameter(ARDB.BuiltInParameter.WALL_TAPERED_INTERIOR_INWARD_ANGLE).Update(value);
+#endif
+        }
+#endif
+      }
+    }
+
+    public double TapperExteriorAngle
+    {
+      get
+      {
+        if (Value is ARDB.Wall wall)
+        {
+#if REVIT_2021
+          switch (wall.get_Parameter(ARDB.BuiltInParameter.WALL_CROSS_SECTION).AsEnum<ARDB.WallCrossSection>())
+          {
+            case ARDB.WallCrossSection.Vertical: return 0.0;
+            case ARDB.WallCrossSection.SingleSlanted: return wall.get_Parameter(ARDB.BuiltInParameter.WALL_SINGLE_SLANT_ANGLE_FROM_VERTICAL).AsDouble();
+#if REVIT_2022
+            case ARDB.WallCrossSection.Tapered: return wall.get_Parameter(ARDB.BuiltInParameter.WALL_TAPERED_EXTERIOR_INWARD_ANGLE).AsDouble();
+#endif
+          }
+#else
+          return 0.0;
+#endif
+        }
+        return double.NaN;
+      }
+      set
+      {
+#if REVIT_2021
+        if (Value is ARDB.Wall wall)
+        {
+          wall.get_Parameter(ARDB.BuiltInParameter.WALL_CROSS_SECTION).Update((int) ARDB.WallCrossSection.Tapered);
+#if REVIT_2022
+          wall.get_Parameter(ARDB.BuiltInParameter.WALL_TAPERED_EXTERIOR_INWARD_ANGLE).Update(value);
+#endif
+        }
+#endif
+      }
+    }
 
     public static bool IsValidCurve(Curve curve, out string log)
     {
@@ -216,7 +317,7 @@ namespace RhinoInside.Revit.GH.Types
               var bboxFilter = new ARDB.BoundingBoxIntersectsFilter(outline, wall.Document.Application.VertexTolerance);
               elementCollector = elementCollector.WherePasses(bboxFilter);
 
-              using (var includesFilter = CompoundElementFilter.InclusionFilter(wall))
+              using (var includesFilter = ElementFilters.InclusionFilter(wall))
               {
                 foreach (ARDB.HostObject hostObject in elementCollector)
                 {
@@ -243,6 +344,18 @@ namespace RhinoInside.Revit.GH.Types
 
     #region ISketchAccess
     public Sketch Sketch => GetElement<Sketch>(Value?.GetSketchId());
+
+    public override Plane SketchPlane
+    {
+      get
+      {
+        var plane = Location;
+        var axis = plane.XAxis;
+        plane = new Plane(plane.Origin, -axis, plane.ZAxis);
+        plane.Rotate(SlantAngle, axis);
+        return plane;
+      }
+    }
     #endregion
 
     #region ICurtainGridsAccess
@@ -294,220 +407,9 @@ namespace RhinoInside.Revit.GH.Types
       }
     }
     #endregion
-  }
 
-  [Kernel.Attributes.Name("Wall Sweep")]
-  public sealed class WallSweep : HostObject, IHostElementAccess
-  {
-    protected override Type ValueType => typeof(ARDB.WallSweep);
-    public new ARDB.WallSweep Value => base.Value as ARDB.WallSweep;
-
-    public WallSweep() { }
-    public WallSweep(ARDB.WallSweep wallSweep) : base(wallSweep) { }
-
-    #region IGH_PreviewData
-    protected override void DrawViewportWires(GH_PreviewWireArgs args)
-    {
-      using (var info = Value?.GetWallSweepInfo())
-      {
-        if (info?.WallSweepType == ARDB.WallSweepType.Reveal)
-        {
-          if (PolySurface is Brep brep)
-            args.Pipeline.DrawBrepWires(brep, args.Color, 0);
-          return;
-        }
-      }
-
-      base.DrawViewportWires(args);
-    }
-
-    protected override void DrawViewportMeshes(GH_PreviewMeshArgs args)
-    {
-      using (var info = Value?.GetWallSweepInfo())
-      {
-        if (info?.WallSweepType == ARDB.WallSweepType.Reveal)
-        {
-          //if (PolySurface is Brep brep)
-          //  args.Pipeline.DrawBrepShaded(brep, args.Material);
-
-          return;
-        }
-      }
-
-      base.DrawViewportMeshes(args);
-    }
-    #endregion
-
-    #region Geometry
-    protected override void ResetValue()
-    {
-      using (_PolySurface) _PolySurface = null;
-      base.ResetValue();
-    }
-
-    //public override Plane Location
-    //{
-    //  get
-    //  {
-    //    if (Curve is Curve curve)
-    //    {
-    //      var start = curve.PointAtStart;
-    //      var end = curve.PointAtEnd;
-    //      var axis = end - start;
-    //      var origin = start + (axis * 0.5);
-    //      var perp = axis.PerpVector();
-    //      return new Plane(origin, axis, perp);
-    //    }
-
-    //    return base.Location;
-    //  }
-    //}
-
-    //public override Curve Curve
-    //{
-    //  get
-    //  {
-    //    using (var info = Value?.GetWallSweepInfo())
-    //    {
-    //      var hostIds = Value.GetHostIds();
-    //      var runs = new List<Curve>(hostIds.Count);
-    //      foreach (var wall in hostIds.Select(x => Wall.FromElementId(Document, x) as Wall))
-    //      {
-    //        var surface = wall.Surface;
-    //        var direction0 = info.IsVertical ? 1 : 0;
-    //        var direction1 = info.IsVertical ? 0 : 1;
-    //        var domain1 = surface.Domain(direction1);
-    //        var t = double.NaN;
-
-    //        switch (info.DistanceMeasuredFrom)
-    //        {
-    //          case ARDB.DistanceMeasuredFrom.Base:
-    //            if (info.IsVertical) t = /*domain1.T0 + */info.Distance;
-    //            else t = Level.Elevation + info.Distance * Revit.ModelUnits;
-    //            break;
-
-    //          case ARDB.DistanceMeasuredFrom.Top:
-    //            if (info.IsVertical) t = /*domain1.T1 - */info.Distance;
-    //            else t = domain1.T1 + info.Distance * Revit.ModelUnits;
-    //            break;
-    //        }
-
-    //        var iso = surface.IsoCurve(direction0, t);
-
-    //        using (var structure = wall.Value.WallType.GetCompoundStructure())
-    //        {
-    //          var width = structure.GetWidth();
-    //          var offset = 0.0;
-    //          var direction = 0.0;
-
-    //          switch (info.WallSweepType)
-    //          {
-    //            case ARDB.WallSweepType.Sweep:  direction = +1.0; break;
-    //            case ARDB.WallSweepType.Reveal: direction = -1.0; break;
-    //          }
-
-    //          // There is a bug on Revit 2023 and always report as Exterior.
-    //          // TODO : Find an alternative way of know the WallSide.
-    //          switch (info.WallSide)
-    //          {
-    //            case ARDB.WallSide.Exterior: offset = (width * -0.5) + (direction * info.WallOffset); break;
-    //            case ARDB.WallSide.Interior: offset = (width * +0.5) - (direction * info.WallOffset); break;
-    //          }
-
-    //          if (info.IsVertical)
-    //          {
-    //            var point = iso.PointAtMid;
-    //            surface.ClosestPoint(point, out var u, out var v);
-    //            var normal = surface.NormalAt(u, v);
-    //            normal.Unitize();
-    //            iso.Translate(normal * offset * Revit.ModelUnits);
-    //          }
-    //          else
-    //          {
-    //            var point = iso.PointAtMid;
-    //            surface.ClosestPoint(point, out var u, out var v);
-    //            surface.FrameAt(u, v, out var frame);
-
-    //            //iso = iso.Offset
-    //            //(
-    //            //  new Plane(frame.Origin, frame.XAxis, frame.ZAxis),
-    //            //  offset * Revit.ModelUnits,
-    //            //  GeometryTolerance.Model.VertexTolerance,
-    //            //  CurveOffsetCornerStyle.None
-    //            //)[0];
-
-    //            iso = iso.ToCurve().CreateOffset(offset, UnitXYZ.BasisZ).ToCurve();
-    //          }
-    //        }
-
-    //        runs.Add(iso);
-    //      }
-
-    //      if (runs.Count > 0)
-    //      {
-    //        if (runs.Count == 1)
-    //          return runs[0];
-
-    //        // TODO : runs do intersect each other, we need to cut-extend each other before join them.
-    //        var polycurve = new PolyCurve();
-    //        foreach (var run in runs)
-    //          polycurve.AppendSegment(run);
-
-    //        return polycurve;
-    //      }
-    //    }
-
-    //    return default;
-    //  }
-    //}
-
-    Brep _PolySurface;
-    public override Brep PolySurface
-    {
-      get
-      {
-        if (Value is ARDB.WallSweep sweep)
-        {
-          if (_PolySurface is null)
-          {
-            using (var options = new ARDB.Options() { IncludeNonVisibleObjects = true })
-            {
-              using (var geometry = sweep.get_Geometry(options))
-              {
-                var breps = new List<Brep>();
-                foreach (var g in geometry)
-                {
-                  if (g is ARDB.Solid solid)
-                    breps.Add(solid.ToBrep());
-
-                  g.Dispose();
-                }
-
-                if (breps.Count > 0)
-                {
-                  var brep = Brep.MergeBreps(breps, Rhino.RhinoMath.UnsetValue);
-                  if (!brep.IsValid) brep.Repair(GeometryTolerance.Model.VertexTolerance);
-                  using (var info = sweep.GetWallSweepInfo())
-                    if (info.WallSweepType == ARDB.WallSweepType.Reveal) brep.Flip();
-
-                  _PolySurface = brep;
-                }
-              }
-            }
-          }
-        }
-
-        return _PolySurface;
-      }
-    }
-    #endregion
-
-    #region IHostElementAccess
-    public override GraphicalElement HostElement => Value is ARDB.WallSweep wallSweep ?
-      wallSweep.GetWallSweepInfo().IsFixed ?
-      GetElement<GraphicalElement>(wallSweep.GetHostIds().FirstOrDefault() ?? ElementIdExtension.Invalid) :
-      base.HostElement :
-      default;
+    #region Structure
+    public override bool Structural => Value?.get_Parameter(ARDB.BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT).AsBoolean() is true;
     #endregion
   }
 }
